@@ -577,7 +577,9 @@ launch_poll(void)
 	char bytes[16];
 	size_t size = 0;
 	char rom_path[SOLAR_OS_NATIVE_FS_PATH_MAX + 1];
-	if(!fs_service || strcmp(current_ctx, "launcher") == 0) return false;
+	/* Only the launcher's contract drives a swap; an app that halts
+	 * returns through the halt path, not through launch. */
+	if(!fs_service || strcmp(current_ctx, "launcher") != 0) return false;
 	if(fs_service->resolve(volume.workspace, "launch", path, sizeof(path)) !=
 		SOLAR_OS_NATIVE_OK)
 		return false;

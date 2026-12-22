@@ -203,7 +203,12 @@ stub_mkdir(const char *path, bool parents, bool exist_ok)
 static int
 stub_truncate(const char *path, uint64_t size)
 {
-	(void)path; (void)size;
+	/* Only the drain-to-zero case matters to the flows under test. */
+	if(size == 0) {
+		FILE *file = fopen(path, "wb");
+		if(!file) return SOLAR_OS_NATIVE_ERROR_IO;
+		fclose(file);
+	}
 	return SOLAR_OS_NATIVE_OK;
 }
 
@@ -211,6 +216,17 @@ stub_truncate(const char *path, uint64_t size)
  * root and the VM boot paths exercise stdio over them. */
 /* Real-directory scan over the scratch root, one bounded batch per
  * call, mirroring the cursor contract of the fs service. */
+/* Whole-file read into the caller buffer, capped. */
+static int
+stub_read(const char *path, void *bytes, size_t capacity, size_t *read_bytes)
+{
+	FILE *file = fopen(path, "rb");
+	if(!file) return SOLAR_OS_NATIVE_ERROR_NOT_FOUND;
+	*read_bytes = fread(bytes, 1, capacity, file);
+	fclose(file);
+	return SOLAR_OS_NATIVE_OK;
+}
+
 static int
 stub_scandir(const char *path, uint64_t cursor, uint32_t limit,
 	solar_os_native_fs_entry_v1_t *entries, uint32_t *count, uint64_t *next,
@@ -282,6 +298,7 @@ test_main(void)
 		.resolve = stub_resolve,
 		.default_path = stub_default_path,
 		.join = stub_resolve,
+		.read = stub_read,
 		.scandir = stub_scandir,
 		.mkdir = stub_mkdir,
 		.truncate = stub_truncate,
@@ -348,6 +365,32 @@ test_main(void)
 				strcmp(line, "smoke\n") == 0;
 			fclose(txt);
 			assert(listed == app_installed);
+
+			/* The launch contract swaps VM #2 into the installed app
+			 * with its per-slug working root; an invalid slug drops
+			 * with a host-side log and the loop continues. */
+			if(app_installed) {
+				FILE *launch = fopen("volvelle/launch", "w");
+				assert(launch);
+				fputs("smoke\n", launch);
+				fclose(launch);
+				stub_loops = 0, stub_stop = false, stub_exit_code = -1;
+				assert(volvelle_entry(1, no_args) == 0);
+				assert(stub_exit_code == 0);
+				/* The contract file is drained after the swap. */
+				FILE *drained = fopen("volvelle/launch", "r");
+				assert(drained && fgetc(drained) == EOF);
+				fclose(drained);
+			}
+			{
+				FILE *launch = fopen("volvelle/launch", "w");
+				assert(launch);
+				fputs("Bad Slug!\n", launch);
+				fclose(launch);
+				stub_loops = 0, stub_stop = false, stub_exit_code = -1;
+				assert(volvelle_entry(1, no_args) == 0);
+				assert(stub_exit_code == 0);
+			}
 		}
 	}
 	/* The BRK ROM boots, the event loop runs to the bounded close, and
