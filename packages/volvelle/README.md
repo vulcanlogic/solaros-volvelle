@@ -15,6 +15,7 @@ The app hosts two Uxn VMs as guest state inside one resumable session. VM #1 run
 - Frame presentation through the foreground video API with the module-derived RGB565 palette.
 - The E1 Console transport over `stream.tcp` for the allowlisted `nc <host> <port>` requests, with the one-stream-per-VM rule.
 - The `sys/plumb` seam to the SolarOS plumb service, with the workspace-rooted path translation and the containment check.
+- Factotum over the synthetic `factotum/` namespace: the per-VM session layer (clone, ctl, data) with the ed25519 and aead protos, and the keystore on internal flash (the aead master chain, the namespace salt, and the stamp-authority signing seed; no RNS identity — that lives in the shared engine's Credentials record).
 - The suspend and resume duty: transport close, held-input clear, full frame submit.
 - The system chrome ROMs assembled on the host with the vendored stock `uxnasm`, embedded in the ELF, and served through the `sys/roms/` tree paths.
 - VM #1, the status strip, and the dual-viewport composite, sized from the host display surface.
@@ -26,9 +27,9 @@ The app hosts two Uxn VMs as guest state inside one resumable session. VM #1 run
 
 ## Not implemented yet
 
-- Factotum VFS over the File device (the synthetic namespace is reserved; the mount lands with the keystore).
-- The context engine's at-rest ciphertext store and the notification cadence. The daemon actors (`sys:volvelle-spool` custody transitions, `sys:inbox` unread arrivals) already feed the ring.
+- The notification cadence. The daemon actors (`sys:volvelle-spool` custody transitions, `sys:inbox` unread arrivals) already feed the ring.
 - The E2 change wake and the `sys/config/` projection switch.
+- Factotum protos beyond ed25519 and aead: dacar (capability tokens) and lxmf-paper land through the shared engine's Dacar stack; the VFS answers them `err bad-proto` meanwhile.
 - The `video_open_index2` theme ladder and `video_open_mono1` for 1-bit panels.
 - The Audio device. The platform DEFAULT omits it on constrained boards.
 

@@ -45,7 +45,7 @@ The device-build job lands with the release planning: it needs the ESP32-S3 tool
 - **One Reticulum stack per install.** The volvelle-spool job carries no RNS identity of its own. It loads the `messaging-reticulum` provider library and drives the same engine the solaros-reticulum worker uses. The identity lives in the SolarOS Credentials record of the `reticulum` provider instance, load-or-minted by the engine. The `/flash/volvelle/host/` store keeps no RNS identity. Starting the `reticulum` worker and `volvelle-spool` together stays a resource-ownership conflict, one engine at a time.
 - **The SolarOS plumb service is the dispatcher.** When the plumb service is present, ROM-originated `sys/plumb` messages post to it and the app registers as the `volvelle` target with the data root as its open directory. When the service is absent, the messages drop with a host-side log and the ROMs see the `[ NO PLUMB ]` degradation. The open-file contract also works standalone: any producer can stage `open` into the data root, and the delivery path is the same.
 
-The normative platform plan in the Volvelle monorepo still records the earlier dual-identity rule and the absent-plumb URIs; folding these two decisions into `docs/platform_solaros.md` there is a governance step for that repository.
+
 
 ## Open items
 
