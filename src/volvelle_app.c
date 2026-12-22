@@ -59,6 +59,8 @@ static const solar_os_native_tcp_stream_api_v1_t *tcp;
 static const solar_os_native_stream_api_v1_t *streams;
 static const solar_os_plumb_service_v1_t *plumb;
 static const solar_os_native_sensors_api_v1_t *sensors;
+static const solar_os_native_jobs_api_v1_t *jobs_service;
+static const solar_os_native_inbox_api_v1_t *inbox_service;
 static const solar_os_native_power_api_v1_t *power;
 static bool context_moving;
 
@@ -330,6 +332,7 @@ sys_state_refresh(void)
 }
 
 void strip_set_file_root(const char *root);
+static void context_daemon_poll(void);
 static void context_env_refresh(void);
 static void open_deliver(void);
 static bool shell_home(void);
@@ -570,6 +573,42 @@ materialize_rom(const volvelle_embedded_rom_t *rom, char *out, size_t capacity)
 /* The first-party set for the grant rules (§5): until ROM provenance
  * and signing land, first-party means shipped in the platform index —
  * the launcher plus the installed apps (the recorded deviation). */
+/* The daemon-actor poll (context.md §3, actor `sys:<daemon>`):
+ * background activity emits world events at the transitions. Two
+ * feeds, both optional: the custody engine (the volvelle-spool job
+ * state through the jobs service) arrives and departs; the SolarOS
+ * inbox unread count emits a Receive. No content ever crosses — the
+ * inbox contributes a count change, never a title. */
+static void
+context_daemon_poll(void)
+{
+	int64_t now = 0;
+	if(!fs_service) return;
+	now = (int64_t)(foreground->time_us() / 1000U);
+	if(jobs_service) {
+		solar_os_job_inspection_v1_t inspection;
+		const bool running = jobs_service->find("volvelle-spool", &inspection) ==
+			SOLAR_OS_NATIVE_OK &&
+			inspection.status.state == SOLAR_OS_JOB_RUNNING;
+		static bool was_running;
+		if(running != was_running) {
+			cx_record(&context, "sys:volvelle-spool",
+				running ? CX_ARRIVE : CX_DEPART, CX_WORLD, "custody", now);
+			was_running = running;
+		}
+	}
+	if(inbox_service) {
+		solar_os_inbox_status_t status;
+		static bool had_unread;
+		if(inbox_service->status(&status) == SOLAR_OS_NATIVE_OK) {
+			if(status.unread > 0 && !had_unread)
+				cx_record(&context, "sys:inbox", CX_RECEIVE, CX_WORLD,
+					"inbox", now);
+			had_unread = status.unread > 0;
+		}
+	}
+}
+
 /* The env array the posture render consumes; held between the refresh
  * and the next context_mount (the render borrows it for the call). */
 static const char *context_env[9];
@@ -1069,6 +1108,10 @@ main(int argc, char **argv)
 		host->write_utf8(message, sizeof(message) - 1U);
 		return 1;
 	}
+	jobs_service = solar_os_native_jobs_get(host->get_service,
+		SOLAR_OS_NATIVE_THROUGH(solar_os_native_jobs_api_v1_t, find));
+	inbox_service = solar_os_native_inbox_get(host->get_service,
+		SOLAR_OS_NATIVE_THROUGH(solar_os_native_inbox_api_v1_t, snapshot));
 	sensors = solar_os_native_sensors_get(host->get_service,
 		SOLAR_OS_NATIVE_THROUGH(solar_os_native_sensors_api_v1_t, gnss_status));
 	/* Optional services: plumb (the dispatcher branch), inbox. Their
@@ -1200,6 +1243,7 @@ main(int argc, char **argv)
 			static uint32_t next_clock_us;
 			const uint64_t now = foreground->time_us();
 			if(now >= next_clock_us) {
+				context_daemon_poll();
 				context_env_refresh();
 				open_deliver();
 				sys_state_refresh();
