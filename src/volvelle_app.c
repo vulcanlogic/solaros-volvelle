@@ -57,7 +57,6 @@ static const solar_os_native_stream_api_v1_t *streams;
 static const solar_os_plumb_service_v1_t *plumb;
 
 static volvelle_fs_t volume;
-static volvelle_ctl_set_t controls;
 static uint8_t held_buttons, delivered_buttons;
 static bool single_rom;
 static char booted_rom[VOLVELLE_PLUMB_PATH_MAX + 1];
@@ -221,93 +220,6 @@ e1_step(void)
 }
 
 /* ---------------------------------------------------------------- */
-/* The synthetic per-ROM instances: sys/ control files (SD20, SD22).
- * Writable control files are RAM-served; the static granted state files
- * materialize as real files under the workspace at bind and resume. */
-
-static int
-synthetic_stat(void *ctx, const char *rel, unsigned int *size, int *dir)
-{
-	volvelle_ctl_set_t *set = ctx;
-	if(dir) *dir = 0;
-	if(!set) return -1;
-	for(size_t i = 0; i < set->count; ++i)
-		if(strcmp(set->entries[i].path, rel) == 0) {
-			*size = (unsigned int)set->entries[i].length;
-			return 0;
-		}
-	/* The sys/roms tree serves the embedded chrome ROMs. */
-	if(strncmp(rel, "sys/roms/", 8) == 0) {
-		const volvelle_embedded_rom_t *rom = rom_find(rel + 8);
-		if(rom) {
-			*size = (unsigned int)rom->length;
-			return 0;
-		}
-	}
-	return -1;
-}
-
-static unsigned int
-synthetic_read(void *ctx, const char *rel, Uint8 *dest, unsigned int len)
-{
-	volvelle_ctl_set_t *set = ctx;
-	(void)set;
-	/* Writable control instances read as empty: ROMs write them and
-	 * consume the host's response through state files or the Console. */
-	/* The sys/roms tree serves the embedded chrome ROMs; the caller
-	 * owns the read cursor per path, so serve from the start. */
-	if(strncmp(rel, "sys/roms/", 8) == 0) {
-		const volvelle_embedded_rom_t *rom = rom_find(rel + 8);
-		if(rom && dest) {
-			const unsigned int copy = len < rom->length ? len : (unsigned int)rom->length;
-			memcpy(dest, rom->bytes, copy);
-			return copy;
-		}
-	}
-	return 0;
-}
-
-static unsigned int
-synthetic_write(void *ctx, const char *rel, const Uint8 *src, unsigned int len,
-	Uint8 flags)
-{
-	volvelle_ctl_set_t *set = ctx;
-	(void)flags;
-	if(!set) return 0;
-	/* One File write DEO2 is one message (SPEC.md §2.4): the later
-	 * write replaces the pending message. */
-	for(size_t i = 0; i < set->count; ++i)
-		if(strcmp(set->entries[i].path, rel) == 0) {
-			volvelle_ctl_t *entry = &set->entries[i];
-			const unsigned int copy =
-				len < VOLVELLE_CONTROL_MAX ? len : VOLVELLE_CONTROL_MAX;
-			memcpy(entry->buffer, src, copy);
-			entry->length = copy;
-			entry->pending = true;
-			++entry->revision;
-			return copy;
-		}
-	return 0;
-}
-
-static int
-synthetic_remove(void *ctx, const char *rel)
-{
-	(void)ctx;
-	(void)rel;
-	/* Control instances cannot be removed. */
-	return 0;
-}
-
-static const UxnSynthetic synthetic_fs = {
-	.ctx = &controls,
-	.stat = synthetic_stat,
-	.read = synthetic_read,
-	.write = synthetic_write,
-	.remove = synthetic_remove,
-};
-
-/* ---------------------------------------------------------------- */
 /* Screen presentation: the dual-viewport composite in
  * volvelle_screen.c owns the device, the palette, and the strip. */
 
@@ -321,39 +233,6 @@ screen_present(void)
 /* ---------------------------------------------------------------- */
 /* Lifecycle */
 
-static void
-controls_install(void)
-{
-	volvelle_ctl_reset(&controls);
-	(void)volvelle_ctl_get(&controls, "sys/plumb", VOLVELLE_CTL_PLUMB);
-	(void)volvelle_ctl_get(&controls, "sys/ctl", VOLVELLE_CTL_CMD);
-}
-
-/* Consumes the pending control messages between VM events. */
-static void
-controls_dispatch(void)
-{
-	char message[VOLVELLE_CONTROL_MAX];
-	volvelle_ctl_t *entry = volvelle_ctl_get(&controls, "sys/plumb", VOLVELLE_CTL_PLUMB);
-	if(entry && volvelle_ctl_take(entry, message, sizeof(message))) {
-		volvelle_plumb_message_t parsed;
-		if(volvelle_plumb_parse(message, strlen(message), &parsed) && plumb &&
-			plumb->post) {
-			char open[1024];
-			size_t open_length = 0;
-			if(volvelle_plumb_open_request(&parsed, open, sizeof(open) - 1,
-				&open_length) == VOLVELLE_PLUMB_SERIALIZED) {
-				open[open_length] = '\0';
-				(void)plumb->post("volvelle", open, open_length);
-			}
-		}
-		/* Unresolvable and malformed messages drop with a host-side
-		 * log; ROMs never see an error (SPEC.md §2.4). */
-	}
-}
-
-static bool shell_home(void);
-void strip_set_file_root(const char *root);
 
 /* Writes the honest shared state files under the data root's sys/ tree
  * (launcher.md §2). The custody job owns rns/state, radio/state, and
@@ -427,6 +306,126 @@ sys_state_refresh(void)
 		if(fs_service->exists) (void)fs_service->exists(path, &exists);
 		if(!exists) (void)fs_service->write(path, "identity:\nifaces:0\n",
 			20, false);
+	}
+}
+
+void strip_set_file_root(const char *root);
+static bool shell_home(void);
+static bool materialize_rom(const volvelle_embedded_rom_t *rom, char *out, size_t capacity);
+static bool shell_boot_vm2(const char *rom_path, const char *slug);
+
+/* ---------------------------------------------------------------- */
+/* The per-ROM sys/ view (launcher.md §12, SD22): control files are
+ * REAL files in the ROM's working directory, each ROM its own private
+ * message slot; the poller consumes each root independently. The
+ * granted static subtrees materialize as copies (the fs service has no
+ * symlinks). The synthetic namespace stays reserved for factotum/. */
+
+/* Consumes one control file: reads it, and when it holds content,
+ * truncates it and hands the bytes back. An empty or absent file is
+ * not a message (the mount pre-creates empty slots). */
+static size_t
+sys_consume(const char *rel, char *out, size_t capacity)
+{
+	char path[SOLAR_OS_NATIVE_FS_PATH_MAX + 1];
+	char bytes[1024];
+	size_t size = 0;
+	if(!fs_service || fs_service->resolve(volume.workspace, rel, path,
+		sizeof(path)) != SOLAR_OS_NATIVE_OK)
+		return 0;
+	if(!fs_service->read || fs_service->read(path, bytes, sizeof(bytes) - 1,
+		&size) != SOLAR_OS_NATIVE_OK || !size)
+		return 0;
+	(void)fs_service->truncate(path, 0);
+	bytes[size] = '\0';
+	{
+		const size_t copy = size < capacity ? size : capacity - 1;
+		memcpy(out, bytes, copy);
+		out[copy] = '\0';
+	}
+	return size;
+}
+
+/* Materializes the app's sys/ view into its working root: the private
+ * control slots and the granted ui subtree (the host-global font
+ * scale). The sandbox hides the host-owned .kv. */
+static void
+sys_mount_app(void)
+{
+	char path[SOLAR_OS_NATIVE_FS_PATH_MAX + 1];
+	static const char *const controls[] = { "sys/plumb", "sys/ctl", "sys/buzz" };
+	if(!fs_service) return;
+	core_hide_prefix(".kv");
+	for(size_t i = 0; i < sizeof(controls) / sizeof(controls[0]); ++i) {
+		if(fs_service->resolve(volume.workspace, controls[i], path,
+			sizeof(path)) == SOLAR_OS_NATIVE_OK)
+			(void)fs_service->write(path, "", 0, false);
+	}
+	if(fs_service->resolve(volume.workspace, "sys/fs/mv", path,
+		sizeof(path)) == SOLAR_OS_NATIVE_OK)
+		(void)fs_service->write(path, "", 0, false);
+	/* the granted ui subtree: a copy of the shared font scale */
+	{
+		char shared[SOLAR_OS_NATIVE_FS_PATH_MAX + 1];
+		char bytes[64];
+		size_t size = 0;
+		if(fs_service->resolve(volume.workspace, "sys/ui", path,
+			sizeof(path)) == SOLAR_OS_NATIVE_OK)
+			(void)fs_service->mkdir(path, true, true);
+		if(fs_service->resolve(volume.workspace, "sys/ui/font-scale", path,
+			sizeof(path)) == SOLAR_OS_NATIVE_OK &&
+			fs_service->resolve(volume.data_root, "sys/ui/font-scale",
+				shared, sizeof(shared)) == SOLAR_OS_NATIVE_OK &&
+			fs_service->read(shared, bytes, sizeof(bytes) - 1, &size) ==
+			SOLAR_OS_NATIVE_OK && size)
+			(void)fs_service->write(path, bytes, size, false);
+	}
+}
+
+/* Consumes the pending control messages of the current root between VM
+ * events: the plumb message routes through the SolarOS plumb service;
+ * sys/ctl carries exec and home (§6.2). */
+static void
+controls_dispatch(void)
+{
+	char message[1024];
+	char open[1024];
+	size_t open_length = 0;
+	if(sys_consume("sys/plumb", message, sizeof(message))) {
+		volvelle_plumb_message_t parsed;
+		if(volvelle_plumb_parse(message, strlen(message), &parsed) && plumb &&
+			plumb->post) {
+			if(volvelle_plumb_open_request(&parsed, open, sizeof(open) - 1,
+				&open_length) == VOLVELLE_PLUMB_SERIALIZED) {
+				open[open_length] = '\0';
+				(void)plumb->post("volvelle", open, open_length);
+			}
+		}
+		/* Unresolvable and malformed messages drop with a host-side
+		 * log; ROMs never see an error (SPEC.md §2.4). */
+	}
+	if(sys_consume("sys/ctl", message, sizeof(message))) {
+		char *cursor = message;
+		while(cursor && *cursor) {
+			char *line = cursor;
+			char *nl = strchr(cursor, '\n');
+			if(nl) *nl++ = '\0';
+			if(strncmp(line, "exec ", 5) == 0) {
+				const char *tree_path = line + 5;
+				if(strncmp(tree_path, "sys/roms/", 9) == 0) {
+					const volvelle_embedded_rom_t *rom =
+						rom_find(tree_path + 9);
+					if(rom && materialize_rom(rom, booted_rom,
+						sizeof(booted_rom)))
+						(void)shell_boot_vm2(booted_rom,
+							strcmp(tree_path + 9, "launcher.rom") == 0
+							? "launcher" : tree_path + 9);
+				}
+			} else if(strcmp(line, "home") == 0) {
+				(void)shell_home();
+			}
+			cursor = nl;
+		}
 	}
 }
 
@@ -625,11 +624,12 @@ shell_boot_vm2(const char *rom_path, const char *slug)
 		if(!system_reboot(0)) return false;
 	}
 	if(slug && strcmp(slug, "launcher") != 0) {
-		char app_root[SOLAR_OS_NATIVE_FS_PATH_MAX + 1];
-		if(volvelle_fs_bind(&volume, fs_service, slug))
-			core_set_file_root(volume.workspace);
-		else
-			(void)app_root;
+		if(!volvelle_fs_bind(&volume, fs_service, slug)) {
+			(void)volvelle_fs_bind(&volume, fs_service, NULL);
+		} else {
+			sys_mount_app();
+		}
+		core_set_file_root(volume.workspace);
 	} else {
 		(void)volvelle_fs_bind(&volume, fs_service, NULL);
 		core_set_file_root(volume.workspace);
@@ -741,8 +741,6 @@ main(int argc, char **argv)
 		host->write_utf8(message, sizeof(message) - 1U);
 		return 1;
 	}
-	controls_install();
-	core_set_synthetic_fs(&synthetic_fs);
 	core_set_console_transport(&e1_transport);
 
 	/* Size the VMs to the host display surface before they boot, so
