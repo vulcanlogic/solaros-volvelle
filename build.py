@@ -30,13 +30,24 @@ RETICULUM_VENDOR_TREES = ("microreticulum", "rrcp", "dacar", "crypto")
 # records what is missing. The app compiles the portable core from the
 # vendored host layer; VOLVELLE_NO_AUDIO omits the Audio device, the
 # platform DEFAULT for constrained boards.
+# Per-source extra defines (the second, prefixed core instance for the
+# status strip; see vendor/volvelle/host/core/instance.h). A source with
+# an @variant suffix compiles once per variant.
+SOURCE_DEFINES = {
+    "vendor/volvelle/host/core/uxn2_core.c@st": ["VOLVELLE_INSTANCE_PREFIX=st_"],
+    "vendor/volvelle/host/status_vm.c": ["VOLVELLE_INSTANCE_PREFIX=st_"],
+}
+
 SOURCES = {
     "volvelle": [
         "src/volvelle_app.c",
         "src/volvelle_fs.c",
         "src/volvelle_hal.c",
         "src/volvelle_plumb.c",
+        "src/volvelle_screen.c",
         "vendor/volvelle/host/core/uxn2_core.c",
+        "vendor/volvelle/host/core/uxn2_core.c@st",
+        "vendor/volvelle/host/status_vm.c",
     ],
     "volvelle-spool": [
         "src/volvelle_spool.c",
@@ -119,6 +130,7 @@ def stage(package: str, staging: Path) -> None:
     shutil.copy2(HERE / "packages" / package / "module.toml",
                  staging / "module.toml")
     for relative in SOURCES[package]:
+        relative = relative.split("@", 1)[0]
         source = HERE / relative
         target = staging / relative
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -159,12 +171,20 @@ def build(package: str, firmware: Path, output: Path, cc: Path, jobs: int) -> No
         includes.extend(f"-D{define}" for define in DEFINES.get(package, []))
         compiles = []
         for index, relative in enumerate(sources):
+            source_defines = []
+            if "@" in relative:
+                relative, variant = relative.split("@", 1)
+                source_defines.extend(f"-D{define}"
+                    for define in SOURCE_DEFINES.get(f"{relative}@{variant}", []))
+            else:
+                source_defines.extend(f"-D{define}"
+                    for define in SOURCE_DEFINES.get(relative, []))
             obj = staging / f"{index}-{Path(relative).stem}.o"
             # The vendored trees carry their own warning policy; only the
             # glue compiles with -Wall -Wextra -Werror.
             strict = relative.startswith("src/")
             flags = common if strict else common[:2] + ["-w"]
-            compiles.append(([str(cc), *flags, *includes, "-c",
+            compiles.append(([str(cc), *flags, *includes, *source_defines, "-c",
                               str(staging / relative), "-o", str(obj)], obj))
         pending = list(compiles)
         running = []

@@ -5,6 +5,7 @@ SOLAROS_FIRMWARE_PROJECT_DIR ?= ../../solar_os
 FW_INCLUDE := $(SOLAROS_FIRMWARE_PROJECT_DIR)/include
 SRC := ../src
 CORE := ../vendor/volvelle/host/core
+HOSTDIR := ../vendor/volvelle/host
 TESTS := hal_test grammar_test plumb_test fs_test app_test
 
 .PHONY: all test clean
@@ -33,11 +34,14 @@ test: all
 clean:
 	rm -f $(TESTS) $(TESTS:=.*.o) $(TESTS:=.o)
 
-app_test: app_test.c $(SRC)/volvelle_app.c $(SRC)/volvelle_fs.c $(SRC)/volvelle_hal.c $(SRC)/volvelle_plumb.c $(SRC)/volvelle_shared.c $(CORE)/uxn2_core.c
+app_test: app_test.c $(SRC)/volvelle_app.c $(SRC)/volvelle_fs.c $(SRC)/volvelle_hal.c $(SRC)/volvelle_plumb.c $(SRC)/volvelle_shared.c $(SRC)/volvelle_screen.c $(HOSTDIR)/status_vm.c $(CORE)/uxn2_core.c
 	$(CC) $(CPPFLAGS) -I$(SRC) -I$(CORE) -idirafter "$(FW_INCLUDE)" -std=c11 -O2 -Wall -Wextra -Werror -c $< -o $@.test.o
 	$(CC) -std=c11 -O2 -I$(SRC) -I$(CORE) -idirafter "$(FW_INCLUDE)" -w -c $(SRC)/volvelle_fs.c -o $@.fs.o
 	$(CC) -std=c11 -O2 -I$(SRC) -I$(CORE) -idirafter "$(FW_INCLUDE)" -w -c $(SRC)/volvelle_hal.c -o $@.hal.o
 	$(CC) -std=c11 -O2 -I$(SRC) -I$(CORE) -idirafter "$(FW_INCLUDE)" -w -c $(SRC)/volvelle_plumb.c -o $@.plumb.o
 	$(CC) -std=c11 -O2 -I$(SRC) -I$(CORE) -idirafter "$(FW_INCLUDE)" -w -c $(SRC)/volvelle_shared.c -o $@.shared.o
+	$(CC) -std=c11 -O2 -I$(SRC) -I$(CORE) -idirafter "$(FW_INCLUDE)" -w -I$(SRC) -I$(HOSTDIR) -I$(CORE) -idirafter "$(FW_INCLUDE)" -c $(SRC)/volvelle_screen.c -o $@.screen.o
 	$(CC) -std=c11 -O2 -I$(SRC) -I$(CORE) -idirafter "$(FW_INCLUDE)" -w -DVOLVELLE_NO_AUDIO -c $(CORE)/uxn2_core.c -o $@.core.o
-	$(CC) $@.test.o $@.fs.o $@.hal.o $@.plumb.o $@.shared.o $@.core.o -o $@
+	$(CC) -std=c11 -O2 -I$(SRC) -I$(CORE) -idirafter "$(FW_INCLUDE)" -DVOLVELLE_INSTANCE_PREFIX=st_ -DVOLVELLE_NO_AUDIO -w -c $(CORE)/uxn2_core.c -o $@.core-st.o
+	$(CC) -std=c11 -O2 -I$(SRC) -I$(HOSTDIR) -I$(CORE) -idirafter "$(FW_INCLUDE)" -DVOLVELLE_INSTANCE_PREFIX=st_ -DVOLVELLE_NO_AUDIO -w -c $(HOSTDIR)/status_vm.c -o $@.statusvm.o
+	$(CC) $@.test.o $@.fs.o $@.hal.o $@.plumb.o $@.shared.o $@.screen.o $@.statusvm.o $@.core.o $@.core-st.o -o $@

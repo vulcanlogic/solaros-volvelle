@@ -23,6 +23,7 @@
 #include "uxn2_core.h"
 #include "volvelle_fs.h"
 #include "volvelle_hal.h"
+#include "volvelle_screen.h"
 #include "volvelle_plumb.h"
 #include "volvelle_roms.h"
 #include "volvelle_solaros.h"
@@ -59,12 +60,7 @@ static uint8_t held_buttons, delivered_buttons;
 static bool single_rom;
 static char booted_rom[VOLVELLE_PLUMB_PATH_MAX + 1];
 
-/* The screen submits through the foreground palette path; the module
- * derived RGB565 palette is refreshed when the ROM changes its palette
- * (diff before re-open is bring-up work). */
-static uint16_t screen_palette_rgb565[4];
-static bool video_open_done;
-static uint16_t video_width, video_height;
+static volvelle_screen_t *screen;
 
 /* The sys/roms tree serves the embedded chrome ROMs. */
 static const volvelle_embedded_rom_t *
@@ -308,36 +304,14 @@ static const UxnSynthetic synthetic_fs = {
 };
 
 /* ---------------------------------------------------------------- */
-/* Screen presentation: the module-derived RGB565 palette, exact
- * Varvara rendering (DEFAULT). The 2bpp packed frame goes through the
- * canvas path of the uxn module pattern. */
-
+/* Screen presentation: the dual-viewport composite in
+ * volvelle_screen.c owns the device, the palette, and the strip. */
 
 static void
 screen_present(void)
 {
-	if(!foreground || !screen_pixels) return;
-	if(!video_open_done) {
-		/* The module-derived RGB565 palette, mapped from the core's
-		 * expanded System palette at open time. */
-		for(unsigned i = 0; i < 4; ++i) {
-			const uint8_t r = (uint8_t)((screen_palette[i] >> 16) & 0xffu);
-			const uint8_t g = (uint8_t)((screen_palette[i] >> 8) & 0xffu);
-			const uint8_t b = (uint8_t)(screen_palette[i] & 0xffu);
-			screen_palette_rgb565[i] = (uint16_t)(((r & 0xf8u) << 8) |
-				((g & 0xfcu) << 3) | (b >> 3));
-		}
-		if(foreground->video_open((uint16_t)screen_width, (uint16_t)screen_height,
-			screen_palette_rgb565, 60) != SOLAR_OS_NATIVE_OK)
-			return;
-		video_width = (uint16_t)screen_width;
-		video_height = (uint16_t)screen_height;
-		video_open_done = true;
-	}
-	if(foreground->present((const uint8_t *)screen_pixels,
-		(size_t)screen_width * (size_t)screen_height) != SOLAR_OS_NATIVE_OK)
-		return;
-	screen_reqdraw = 0;
+	if(!screen) return;
+	(void)volvelle_screen_present(screen);
 }
 
 /* ---------------------------------------------------------------- */
@@ -450,7 +424,7 @@ session_continue(void)
 		/* Resume is a wake: re-read the watched sys/ state files,
 		 * clear held state, deliver any pending open file, and submit
 		 * a full frame. The open-file delivery is bring-up work. */
-		video_open_done = false;
+		volvelle_screen_invalidate(screen);
 		screen_reqdraw = 1;
 		controls_dispatch();
 	}
@@ -520,15 +494,16 @@ main(int argc, char **argv)
 			core_set_file_root(rom_path);
 		}
 	}
-	/* Report the host display surface before the VM boots, so GUI
-	 * ROMs that probe .Screen/width at reset lay out to it (the uxn
-	 * module pattern; video_dimensions feeds tier selection). */
-	{
-		uint16_t w = 0, h = 0;
-		if(foreground->video_dimensions && foreground->video_dimensions(&w, &h) ==
-			SOLAR_OS_NATIVE_OK && w && h)
-			screen_resize(w, h);
-	}
+	/* Size the VM to the host display surface before the VM boots, so
+	 * GUI ROMs that probe .Screen/width at reset lay out to it. The
+	 * surface follows the platform through video_dimensions; no
+	 * hardcoded Volvelle or device number enters the VM. */
+	if(!screen) screen = volvelle_screen_new();
+	volvelle_screen_bind(screen, foreground);
+	volvelle_screen_strip(screen, false);
+	if(volvelle_screen_apply(screen))
+		screen_resize(volvelle_screen_pane_width(screen),
+			volvelle_screen_pane_height(screen));
 	if(!system_boot(booted_rom, argc > 2)) {
 		static const char message[] = "Could not load ROM.\n";
 		host->write_utf8(message, sizeof(message) - 1U);
@@ -555,6 +530,9 @@ main(int argc, char **argv)
 		controls_dispatch();
 		e1_step();
 		screen_update();
+		if(screen_reqsize)
+			screen_resize(volvelle_screen_pane_width(screen),
+				volvelle_screen_pane_height(screen));
 		screen_present();
 		solar_os_native_foreground_cooperate(foreground);
 		foreground->sleep_ms(2);
