@@ -15,7 +15,7 @@ typedef struct {
 	size_t length;
 } volvelle_embedded_rom_t;
 
-extern const volvelle_embedded_rom_t volvelle_embedded_roms[];
+extern const volvelle_embedded_rom_t *volvelle_embedded_roms;
 extern const size_t volvelle_embedded_rom_count;
 
 #endif

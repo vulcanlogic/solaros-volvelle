@@ -117,8 +117,9 @@ def roms_source(roms: list[tuple[str, bytes]], staging: Path) -> str:
  * stock-tooling invariant: assembly happens upstream of the device). */
 #include "volvelle_roms.h"
 """
-    source += "const volvelle_embedded_rom_t volvelle_embedded_roms[] = {\n"
+    source += "static const volvelle_embedded_rom_t volvelle_rom_table[] = {\n"
     source += "\n".join(entries) + "\n};\n"
+    source += "const volvelle_embedded_rom_t *volvelle_embedded_roms = volvelle_rom_table;\n"
     source += f"const size_t volvelle_embedded_rom_count = {len(roms)};\n"
     path = staging / "src" / "volvelle_roms.c"
     path.parent.mkdir(parents=True, exist_ok=True)

@@ -16,12 +16,39 @@
 #include "solar_os_native_stream_abi.h"
 #include "solar_os_native_tcp_stream_abi.h"
 #include <sys/stat.h>
+#include <errno.h>
 
-/* The embedded-ROM table is empty in the adapter build; the device
- * build generates it with build.py. */
+/* The embedded-ROM table. The adapter loads the assembled chrome ROMs
+ * from build/roms when present, so the full-shell path runs on the
+ * host; the device build generates this table with build.py instead. */
 #include "volvelle_roms.h"
-const volvelle_embedded_rom_t volvelle_embedded_roms[1] = {{0, 0, 0}};
-const size_t volvelle_embedded_rom_count = 0;
+static unsigned char adapter_status_rom[64 * 1024];
+static unsigned char adapter_launcher_rom[64 * 1024];
+static volvelle_embedded_rom_t adapter_roms[2] = {
+	{"status", adapter_status_rom, 0},
+	{"launcher", adapter_launcher_rom, 0},
+};
+const volvelle_embedded_rom_t *volvelle_embedded_roms = adapter_roms;
+const size_t volvelle_embedded_rom_count = 2;
+
+static void
+load_adapter_roms(void)
+{
+	const char *paths[2] = {
+		"../build/roms/status.rom", "../build/roms/launcher.rom",
+	};
+	unsigned char *buffers[2] = {
+		adapter_status_rom, adapter_launcher_rom,
+	};
+	for(size_t i = 0; i < 2; ++i) {
+		FILE *rom = fopen(paths[i], "rb");
+		if(!rom) continue;
+		const size_t length = fread(buffers[i], 1, 64 * 1024, rom);
+		fclose(rom);
+		adapter_roms[i].bytes = buffers[i];
+		adapter_roms[i].length = length;
+	}
+}
 
 #define main volvelle_entry
 #include "../src/volvelle_app.c"
@@ -155,8 +182,21 @@ stub_default_path(const char *relative, char *path, size_t capacity)
 static int
 stub_mkdir(const char *path, bool parents, bool exist_ok)
 {
-	(void)path; (void)parents; (void)exist_ok;
-	return SOLAR_OS_NATIVE_OK;
+	/* The paths arrive absolute and normalized; create them for real so
+	 * the materialized ROM writes land. */
+	char scratch[SOLAR_OS_NATIVE_FS_PATH_MAX + 2];
+	size_t length = 0;
+	(void)parents; (void)exist_ok;
+	for(const char *it = path; *it && length < sizeof(scratch) - 2; ++it) {
+		scratch[length++] = *it;
+		if(*it == '/') {
+			scratch[length] = '\0';
+			(void)mkdir(scratch, 0755);
+		}
+	}
+	scratch[length] = '\0';
+	return mkdir(scratch, 0755) == 0 || errno == EEXIST
+		? SOLAR_OS_NATIVE_OK : SOLAR_OS_NATIVE_ERROR_IO;
 }
 
 static int
@@ -166,9 +206,25 @@ stub_truncate(const char *path, uint64_t size)
 	return SOLAR_OS_NATIVE_OK;
 }
 
+/* Real-file write so the materialized chrome ROMs land in the scratch
+ * root and the VM boot paths exercise stdio over them. */
+static int
+stub_write(const char *path, const void *bytes, size_t size, bool append)
+{
+	FILE *file = fopen(path, append ? "ab" : "wb");
+	if(!file) return SOLAR_OS_NATIVE_ERROR_IO;
+	if(size && fwrite(bytes, 1, size, file) != size) {
+		fclose(file);
+		return SOLAR_OS_NATIVE_ERROR_IO;
+	}
+	fclose(file);
+	return SOLAR_OS_NATIVE_OK;
+}
+
 static int
 test_main(void)
 {
+	load_adapter_roms();
 	static const solar_os_native_host_api_v1_t host_table = {
 		.abi_version = SOLAR_OS_NATIVE_ABI_VERSION,
 		.struct_size = sizeof(host_table),
@@ -194,8 +250,10 @@ test_main(void)
 		.struct_size = sizeof(fs_table),
 		.resolve = stub_resolve,
 		.default_path = stub_default_path,
+		.join = stub_resolve,
 		.mkdir = stub_mkdir,
 		.truncate = stub_truncate,
+		.write = stub_write,
 	};
 	static const solar_os_native_memory_api_v1_t memory_table = {
 		.abi_version = SOLAR_OS_NATIVE_MEMORY_ABI,
@@ -221,10 +279,14 @@ test_main(void)
 	}
 	const char *smoke = getenv("VOLVELLE_SMOKE_ROM");
 
-	/* usage without a ROM argument */
+	/* Full-shell mode with no ROM argument: the strip and the launcher
+	 * boot from the adapter's embedded table and the loop runs to the
+	 * bounded close. */
 	{
 		char *no_args[1] = {(char *)"volvelle"};
-		assert(volvelle_entry(1, no_args) == 1);
+		stub_loops = 0, stub_stop = false, stub_exit_code = -1;
+		assert(volvelle_entry(1, no_args) == 0);
+		assert(stub_exit_code == 0);
 	}
 	/* The BRK ROM boots, the event loop runs to the bounded close, and
 	 * the module reports the exit byte (0). */
