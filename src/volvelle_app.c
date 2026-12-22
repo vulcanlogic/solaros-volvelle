@@ -353,6 +353,82 @@ controls_dispatch(void)
 }
 
 static bool shell_home(void);
+void strip_set_file_root(const char *root);
+
+/* Writes the honest shared state files under the data root's sys/ tree
+ * (launcher.md §2). The custody job owns rns/state, radio/state, and
+ * the RRCP stats in steady state; until it lands, the app bootstraps
+ * the honest offline defaults when a file is absent, and refreshes the
+ * clock, which is app-owned everywhere. Guests never set the host
+ * clock (SPEC.md §2.3). */
+static void
+sys_state_refresh(void)
+{
+	char path[SOLAR_OS_NATIVE_FS_PATH_MAX + 1];
+	char body[512];
+	solar_os_native_foreground_calendar_v1_t calendar;
+
+	/* sys/clock/now (§2.5): the local wall clock plus the watch word
+	 * (hig.md §6.1). source:device with the calendar; source:none
+	 * honestly when SolarOS carries no time. */
+	if(foreground->calendar_read && foreground->calendar_read(&calendar) ==
+		SOLAR_OS_NATIVE_OK && calendar.year >= 2020) {
+		const char *watch = calendar.hour < 6 ? "NIGHT" :
+			calendar.hour < 12 ? "FORENOON" :
+			calendar.hour < 18 ? "AFTERNOON" : "EVENING";
+		if(fs_service->resolve(volume.workspace, "sys/clock/now", path,
+			sizeof(path)) == SOLAR_OS_NATIVE_OK) {
+			const int written = snprintf(body, sizeof(body),
+				"iso:%04u-%02u-%02uT%02u:%02u:%02u\n"
+				"utc:%04u-%02u-%02uT%02u:%02u:%02uZ\n"
+				"date:%04u-%02u-%02u\ntime:%02u:%02u\nwatch:%s\n"
+				"source:device\n",
+				calendar.year, calendar.month, calendar.day,
+				calendar.hour, calendar.minute, calendar.second,
+				calendar.year, calendar.month, calendar.day,
+				calendar.hour, calendar.minute, calendar.second,
+				calendar.year, calendar.month, calendar.day,
+				calendar.hour, calendar.minute, watch);
+			if(written > 0)
+				(void)fs_service->write(path, body, (size_t)written, false);
+		}
+	} else if(fs_service->resolve(volume.workspace, "sys/clock/now", path,
+		sizeof(path)) == SOLAR_OS_NATIVE_OK) {
+		(void)fs_service->write(path, "source:none\n", 12, false);
+	}
+
+	/* The honest offline defaults; only-if-absent so the job's steady
+	 * state files are never clobbered by the app. */
+	if(fs_service->resolve(volume.workspace, "sys/ui/font-scale", path,
+		sizeof(path)) == SOLAR_OS_NATIVE_OK) {
+		bool exists = true;
+		if(fs_service->exists) (void)fs_service->exists(path, &exists);
+		if(!exists) (void)fs_service->write(path, "scale: 1\n", 9, false);
+	}
+	if(fs_service->resolve(volume.workspace, "sys/net/state", path,
+		sizeof(path)) == SOLAR_OS_NATIVE_OK) {
+		bool exists = true;
+		if(fs_service->exists) (void)fs_service->exists(path, &exists);
+		if(!exists) (void)fs_service->write(path,
+			"bearer:none\nlabel:OFF-GRID\ntech:none\nsignal:0\nonline:0\n",
+			58, false);
+	}
+	if(fs_service->resolve(volume.workspace, "sys/radio/state", path,
+		sizeof(path)) == SOLAR_OS_NATIVE_OK) {
+		bool exists = true;
+		if(fs_service->exists) (void)fs_service->exists(path, &exists);
+		if(!exists) (void)fs_service->write(path,
+			"airplane:off\nwifi:on\nbt:off\nlora:off\ncell:off\npeers:0\nrssi:0\n",
+			66, false);
+	}
+	if(fs_service->resolve(volume.workspace, "sys/rns/state", path,
+		sizeof(path)) == SOLAR_OS_NATIVE_OK) {
+		bool exists = true;
+		if(fs_service->exists) (void)fs_service->exists(path, &exists);
+		if(!exists) (void)fs_service->write(path, "identity:\nifaces:0\n",
+			20, false);
+	}
+}
 
 static void
 guest_input_drain(void)
@@ -680,7 +756,9 @@ main(int argc, char **argv)
 	/* Full-shell mode boots the status strip first (VM #1). A strip
 	 * that halts at boot disables itself; the host reboots it
 	 * defensively later (launcher.md §1.1). */
+	sys_state_refresh();
 	if(!single_rom) {
+		strip_set_file_root(volume.workspace); /* chrome: the full tree */
 		const volvelle_embedded_rom_t *status_rom = rom_find("status");
 		if(!status_rom) {
 			static const char message[] =
@@ -767,6 +845,14 @@ main(int argc, char **argv)
 		pointer_drain();
 		controls_dispatch();
 		e1_step();
+		{
+			static uint32_t next_clock_us;
+			const uint64_t now = foreground->time_us();
+			if(now >= next_clock_us) {
+				sys_state_refresh();
+				next_clock_us = (uint32_t)(now + 1000000u);
+			}
+		}
 		if(launch_poll()) continue;
 		if(!single_rom && dev[0x0f]) {
 			/* A foreground app halts into the launcher; the restart

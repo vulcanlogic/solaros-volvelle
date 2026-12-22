@@ -47,6 +47,7 @@ ST_INSTANCE_DEFINES = [
 SOURCE_DEFINES = {
     "vendor/volvelle/host/core/uxn2_core.c@st": ST_INSTANCE_DEFINES,
     "vendor/volvelle/host/status_vm.c": ST_INSTANCE_DEFINES,
+    "src/volvelle_strip.c": ST_INSTANCE_DEFINES,
 }
 
 SOURCES = {
@@ -60,6 +61,7 @@ SOURCES = {
         "vendor/volvelle/host/core/uxn2_core.c@st",
         "vendor/volvelle/host/status_vm.c",
         "vendor/volvelle/host/rom_meta.c",
+        "src/volvelle_strip.c",
     ],
     "volvelle-spool": [
         "src/volvelle_spool.c",
