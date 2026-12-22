@@ -24,6 +24,7 @@
 #include "solar_os_native_power_abi.h"
 #include "solar_os_native_time_abi.h"
 
+#include "solar_os_native_message_provider_abi.h"
 #include "reticulum_control.h"
 #include "reticulum_rrcp.h"
 
@@ -75,13 +76,26 @@ static bool
 engine_start(int argc, char **argv)
 {
 	const solar_os_native_job_host_api_v1_t *host = solar_os_native_job_host_v1();
-	solar_os_native_handle_t discovery_lease = 0;
 	const void *table = NULL;
 	int result;
 	if(!host) return false;
 	libraries = solar_os_native_library_get(host->get_service,
 		SOLAR_OS_NATIVE_THROUGH(solar_os_native_library_service_api_v1_t, release));
 	if(!libraries) return false;
+	/* The discovery call registers the engine's provider class on the
+	 * first load; Core holds the temporary lease for it. */
+	{
+		solar_os_native_handle_t discovery_lease = 0;
+		const solar_os_native_message_provider_discovery_v1_t *discovery = NULL;
+		result = libraries->acquire(SOLAR_OS_RETICULUM_PROVIDER_ID,
+			SOLAR_OS_NATIVE_MESSAGE_PROVIDER_DISCOVERY_ABI,
+			sizeof(*discovery), &discovery_lease, &table);
+		if(result != SOLAR_OS_NATIVE_OK) return false;
+		discovery = (const solar_os_native_message_provider_discovery_v1_t *)table;
+		result = discovery->discover(discovery_lease);
+		(void)libraries->release(discovery_lease);
+		if(result != SOLAR_OS_NATIVE_OK) return false;
+	}
 	result = libraries->acquire(SOLAR_OS_RETICULUM_PROVIDER_ID,
 		SOLAR_OS_RETICULUM_CONTROL_ABI, sizeof(*engine), &engine_lease,
 		&table);
@@ -216,12 +230,6 @@ tick(uint32_t now_ms)
 	next_run = now_ms + spool_interval_ms();
 	/* The deadline contract: the tick returns before the OS deadline. */
 	return true;
-}
-
-static void
-stop(void)
-{
-	stop_requested = true;
 }
 
 static int

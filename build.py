@@ -19,17 +19,18 @@ import tomllib
 
 HERE = Path(__file__).resolve().parent
 
-# The shared networking trees are staged from the solaros-reticulum
-# checkout, so the two checkouts track the same pinned revisions.
+# The spool job builds against the public ABI headers of the shared
+# Reticulum engine, staged from the sibling checkout (the engine itself
+# lives in the installed messaging-reticulum library at runtime).
 SIBLING_RETICULUM = HERE.parent / "solaros-reticulum"
-RETICULUM_VENDOR_TREES = ("microreticulum", "rrcp", "dacar", "crypto")
+RETICULUM_ENGINE_HEADERS = (
+    "reticulum_control.h", "reticulum_rrcp.h", "reticulum_client.h")
 
-# Per-package translation units. The job and library glue are bring-up
-# skeletons: the vendored C++ custody set (MicroFlo, microReticulum, RRCP,
-# Dacar) is staged beside them but not linked yet, and each package README
-# records what is missing. The app compiles the portable core from the
-# vendored host layer; VOLVELLE_NO_AUDIO omits the Audio device, the
-# platform DEFAULT for constrained boards.
+# Per-package translation units. The app compiles the portable core from
+# the vendored host layer; VOLVELLE_NO_AUDIO omits the Audio device, the
+# platform DEFAULT for constrained boards. The spool job compiles only
+# its glue: the custody engine lives in the installed messaging-reticulum
+# library, and the job drives it through the ABI tables.
 # Per-source extra defines (the second, prefixed core instance for the
 # status strip; see vendor/volvelle/host/core/instance.h). A source with
 # an @variant suffix compiles once per variant.
@@ -79,6 +80,7 @@ INCLUDE_DIRS = {
     ],
     "volvelle-spool": [
         "src",
+        "engine",
     ],
     "messaging-volvelle": [
         "src",
@@ -151,10 +153,17 @@ def stage(package: str, staging: Path) -> None:
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(source, target)
     stage_tree(HERE / "vendor" / "volvelle" / "host", staging / "vendor" / "volvelle" / "host")
-    if package != "volvelle" and SIBLING_RETICULUM.is_dir():
-        for tree in RETICULUM_VENDOR_TREES:
-            stage_tree(SIBLING_RETICULUM / "vendor" / tree,
-                       staging / "vendor" / tree)
+    if(package == "volvelle-spool"):
+        engine_include = staging / "engine"
+        engine_include.mkdir(parents=True, exist_ok=True)
+        for header in RETICULUM_ENGINE_HEADERS:
+            source = SIBLING_RETICULUM / "include" / header
+            if(source.exists()):
+                shutil.copy2(source, engine_include / header)
+            else:
+                raise SystemExit(
+                    f"missing {source}: the solaros-reticulum sibling checkout "
+                    "is required to build volvelle-spool")
 
 
 def build(package: str, firmware: Path, output: Path, cc: Path, jobs: int) -> None:
