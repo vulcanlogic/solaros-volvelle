@@ -1,0 +1,45 @@
+# Rudimentary CI: host tests and static checks on every push and pull
+# request. The device builds need the ESP32-S3 toolchain and a matching
+# firmware environment; that job lands with the release planning.
+name: ci
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  host-tests:
+    runs-on: ubuntu-latest
+    env:
+      SOLAROS_FIRMWARE_PROJECT_DIR: ${{ github.workspace }}/solar_os
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check out the SolarOS firmware headers
+        uses: actions/checkout@v4
+        with:
+          repository: nilseuropa/solar_os
+          ref: main
+          path: solar_os
+      - name: Build and run the host tests
+        run: make -C tests test
+
+  static-checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check the build driver
+        run: python3 -m py_compile build.py
+      - name: Check the package manifests
+        run: |
+          python3 - <<'EOF'
+          import pathlib
+          import tomllib
+          for manifest in sorted(pathlib.Path("packages").glob("*/module.toml")):
+              data = tomllib.loads(manifest.read_text())
+              assert data["schema_version"] == 2, manifest
+              assert data["id"], manifest
+              assert data["artifact"], manifest
+              print(f"{manifest}: ok")
+          EOF
+      - name: Check the shell tools
+        run: sh -n tools/assemble_roms.sh
