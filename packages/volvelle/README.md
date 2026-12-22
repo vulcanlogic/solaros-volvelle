@@ -21,6 +21,7 @@ The app hosts two Uxn VMs as guest state inside one resumable session. VM #1 run
 - Full-shell launch mode: the launcher as VM #2, the M1 index (apps.txt, apps.meta) written from the install scan, the `launch` contract swap, and the per-slug working roots.
 - The per-ROM `sys/` views: the private control slots (sys/plumb, sys/ctl, sys/buzz, sys/fs/mv), the granted ui subtree, and the `sys/ctl` exec and home verbs.
 - The honest shared state files under the data root: the clock refresh with the watch word, and the offline defaults for net, radio, and RNS state (the custody job owns them in steady state).
+- The SolarOS plumb integration, both directions: ROM-originated `sys/plumb` messages post to the plumb service, and the app registers as the `volvelle` target and delivers staged `open` requests to the owning app's root (the §6.3 contract: claim before read, applied at the app's next boot).
 
 ## Not implemented yet
 
