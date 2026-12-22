@@ -19,11 +19,12 @@ The app hosts two Uxn VMs as guest state inside one resumable session. VM #1 run
 - The system chrome ROMs assembled on the host with the vendored stock `uxnasm`, embedded in the ELF, and served through the `sys/roms/` tree paths.
 - VM #1, the status strip, and the dual-viewport composite, sized from the host display surface.
 - Full-shell launch mode: the launcher as VM #2, the M1 index (apps.txt, apps.meta) written from the install scan, the `launch` contract swap, and the per-slug working roots.
+- The per-ROM `sys/` views: the private control slots (sys/plumb, sys/ctl, sys/buzz, sys/fs/mv), the granted ui subtree, and the `sys/ctl` exec and home verbs.
+- The honest shared state files under the data root: the clock refresh with the watch word, and the offline defaults for net, radio, and RNS state (the custody job owns them in steady state).
 
 ## Not implemented yet
 
-- The `sys/` mounts and the per-ROM `sys/` views.
-- Factotum VFS over the File device.
+- Factotum VFS over the File device (the synthetic namespace is reserved; the mount lands with the keystore).
 - The context engine and the notification cadence.
 - The E2 change wake and the `sys/config/` projection switch.
 - The `video_open_index2` theme ladder and `video_open_mono1` for 1-bit panels.
