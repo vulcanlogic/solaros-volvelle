@@ -22,7 +22,7 @@ The app hosts two Uxn VMs as guest state inside one resumable session. VM #1 run
 - The per-ROM `sys/` views: the private control slots (sys/plumb, sys/ctl, sys/buzz, sys/fs/mv), the granted ui subtree, and the `sys/ctl` exec and home verbs.
 - The honest shared state files under the data root: the clock refresh with the watch word, and the offline defaults for net, radio, and RNS state (the custody job owns them in steady state).
 - The SolarOS plumb integration, both directions: ROM-originated `sys/plumb` messages post to the plumb service, and the app registers as the `volvelle` target and delivers staged `open` requests to the owning app's root (the §6.3 contract: claim before read, applied at the app's next boot).
-- The context engine, memory-only floor: the File-device capture hook feeds the ring at the host choke points (ROMs are never instrumented), the privacy blacklist loads from `sys/context/ignore`, and the granted `sys/context/` views (focus, related, why, posture) re-mount event-driven. The at-rest ciphertext store lands with Factotum's aead proto.
+- The context engine, memory-only floor: the File-device capture hook feeds the ring at the host choke points (ROMs are never instrumented), the privacy blacklist loads from `sys/context/ignore`, and the granted `sys/context/` views (focus, related, why, posture) re-mount event-driven. The observed-environment feeds supply the posture view (power posture, motion state from the IMU with hysteresis, link profile from the custody engine) and the space view (Maidenhead grid from the GNSS fix, temperature, humidity); absent services leave the keys out. The at-rest ciphertext store lands with Factotum's aead proto.
 
 ## Not implemented yet
 
