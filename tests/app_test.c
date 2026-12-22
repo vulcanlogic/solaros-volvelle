@@ -244,7 +244,12 @@ stub_scandir(const char *path, uint64_t cursor, uint32_t limit,
 		}
 		if(found >= limit) break;
 		memset(&entries[found], 0, sizeof(entries[found]));
-		snprintf(entries[found].name, sizeof(entries[found].name), "%s", de->d_name);
+		/* d_name can exceed the entry's 160-byte name; copy bounded. */
+		{
+			size_t ci = 0;
+			for(; ci + 1 < sizeof(entries[found].name) && de->d_name[ci]; ++ci)
+				entries[found].name[ci] = de->d_name[ci];
+		}
 		entries[found].metadata.type = SOLAR_OS_NATIVE_FS_DIRECTORY;
 		++found, ++index;
 	}
