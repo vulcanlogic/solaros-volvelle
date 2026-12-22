@@ -1,0 +1,298 @@
+--- a/factotum.cpp
++++ b/factotum.cpp
+@@ -12,15 +12,7 @@
+ #include "GCM.h"
+ #include "AES.h"
+ 
+-#include "microReticulum.h"
+-#include "microReticulum/Identity.h"
+-#include "microReticulum/Cryptography/Hashes.h"
+-#include "microReticulum/Cryptography/Ed25519.h"
+ 
+-#include "Dacar/Namespace.h"
+-#include "Dacar/Tuple.h"
+-#include "Dacar/Operation.h"
+-#include "Dacar/Hlc.h"
+ 
+ #include <cctype>
+ #include <cstdio>
+@@ -110,20 +102,23 @@
+ /* ------------------------------------------------------------------ */
+ /* Byte helpers                                                        */
+ 
+-RNS::Bytes
++/* The SolarOS build carries no RNS stack: the shared engine owns the
++ * transport identity (docs/platform_solaros.md, Identity), so the
++ * keyring mints a standalone Ed25519 signing seed for the stamp
++ * authority and keeps the aead master chain. */
++
++using Bytes = std::vector<uint8_t>;
++
++Bytes
+ toRns(const std::vector<uint8_t> &v)
+ {
+-	RNS::Bytes out;
+-	out.assign(v.data(), v.size());
+-	return out;
++	return v;
+ }
+ 
+ std::vector<uint8_t>
+-fromRns(const RNS::Bytes &b)
++fromRns(const Bytes &b)
+ {
+-	std::vector<uint8_t> out(b.size());
+-	for(unsigned int i = 0; i < b.size(); i++) out[i] = b[i];
+-	return out;
++	return b;
+ }
+ 
+ std::string
+@@ -162,29 +157,30 @@
+ /* have exactly one writer.                                             */
+ 
+ static bool
+-keyringIdentity(const std::string &dataRoot, uint8_t out[64])
++keyringSeed(const std::string &dataRoot, uint8_t out[32])
+ {
+-	std::string path = dataRoot + "/state/keyring/identity.key";
++	std::string path = dataRoot + "/state/keyring/owner.seed";
+ 	FILE *f = fopen(path.c_str(), "rb");
+ 	if(f) {
+-		size_t n = fread(out, 1, 64, f);
++		size_t n = fread(out, 1, 32, f);
+ 		fclose(f);
+-		if(n == 64) return true;
++		if(n == 32) return true;
+ 	}
+-	/* no identity on disk yet: mint one and persist it (the transport
+-	   loads the same file when it boots later) */
+-	RNS::Identity id;
+-	RNS::Bytes priv = id.get_private_key();
+-	if(priv.size() != 64) return false;
+-	/* ensure the parent directory exists (bare runners have no sys/ tree) */
++	/* no signing seed on disk yet: mint one and persist it. The RNS
++	   transport identity is NOT here — it lives in the SolarOS
++	   Credentials record of the shared engine (docs/platform_solaros.md,
++	   Identity). This seed is the stamp authority's signing half. */
+ 	mkdir((dataRoot + "/state").c_str(), 0755);
+ 	mkdir((dataRoot + "/state/keyring").c_str(), 0700);
++	uint8_t seed[32];
++	RNG.rand(seed, sizeof seed);
+ 	f = fopen(path.c_str(), "wb");
+ 	if(!f) return false;
+-	fwrite(priv.data(), 1, 64, f);
++	fwrite(seed, 1, 32, f);
+ 	fclose(f);
+ 	chmod(path.c_str(), 0600);
+-	for(int i = 0; i < 64; i++) out[i] = priv[i];
++	std::memcpy(out, seed, 32);
++	for(size_t i = 0; i < sizeof seed; i++) seed[i] = 0;
+ 	return true;
+ }
+ 
+@@ -214,14 +210,7 @@
+ 
+ } // namespace
+ 
+-extern "C" int
+-factotum_keyring_identity(const char *dataRoot, uint8_t out[64])
+-{
+-	if(!dataRoot || !out) return -1;
+-	return keyringIdentity(dataRoot, out) ? 0 : -1;
+-}
+-
+-extern "C" int
++extern "C" extern "C" int
+ factotum_keyring_salt(const char *dataRoot, uint8_t out[32])
+ {
+ 	if(!dataRoot || !out) return -1;
+@@ -232,11 +221,7 @@
+ factotum_keyring_owner_seed(const char *dataRoot, uint8_t out[32])
+ {
+ 	if(!dataRoot || !out) return -1;
+-	uint8_t id[64];
+-	if(!keyringIdentity(dataRoot, id)) return -1;
+-	for(int i = 0; i < 32; i++) out[i] = id[32 + i];
+-	for(int i = 0; i < 64; i++) id[i] = 0;
+-	return 0;
++	return keyringSeed(dataRoot, out) ? 0 : -1;
+ }
+ 
+ namespace {
+@@ -372,9 +357,8 @@
+ 	std::string _dataRoot;
+ 	bool _keysLoaded = false;
+ 	uint8_t _edSeed[32], _edPub[32];
+-	RNS::Bytes _identityHash; /* 16 bytes */
+-	RNS::Bytes _identityPub;  /* 64 bytes (X25519 ‖ Ed25519) */
+-	std::unique_ptr<Dacar::NamespaceHasher> _hasher;
++	Bytes _identityHash; /* 32 bytes: SHA-256 of the signing key */
++	Bytes _identityPub;      /* 32 bytes: the Ed25519 public key */
+ 
+ 	/* ---- keys ------------------------------------------------------ */
+ 
+@@ -382,21 +366,19 @@
+ 	{
+ 		if(_keysLoaded) return;
+ 		_keysLoaded = true;
+-		uint8_t buf[64];
+-		if(factotum_keyring_identity(_dataRoot.c_str(), buf) != 0) return;
+-		takeIdentity(buf);
+-		for(int i = 0; i < 64; i++) buf[i] = 0;
+-	}
+-
+-	void takeIdentity(const uint8_t buf[64])
+-	{
+-		std::memcpy(_edSeed, buf + 32, 32); /* Ed25519 seed: second half */
++		uint8_t seed[32];
++		if(!keyringSeed(_dataRoot, seed)) return;
++		std::memcpy(_edSeed, seed, 32);
+ 		Ed25519::derivePublicKey(_edPub, _edSeed);
+-		RNS::Identity id;
+-		RNS::Bytes keyBytes(buf, 64);
+-		id.load_private_key(keyBytes);
+-		_identityHash = id.hash();
+-		_identityPub = id.get_public_key();
++		/* the issuer hash: SHA-256 of the signing key; the dacar proto
++		   lands with the shared engine's Dacar stack */
++		SHA256 sha256;
++		uint8_t hash[SHA256::HASH_SIZE];
++		sha256.update(_edPub, 32);
++		sha256.finalize(hash, SHA256::HASH_SIZE);
++		_identityHash.assign(hash, hash + 32);
++		_identityPub.assign(_edPub, _edPub + 32);
++		for(size_t i = 0; i < sizeof seed; i++) seed[i] = 0;
+ 	}
+ 
+ 	/* the aead master key: 32 bytes at state/keyring/master.key (host-internal,
+@@ -410,20 +392,9 @@
+ 		return hostStoreKey(_dataRoot, store, out);
+ 	}
+ 
+-	/* the dacar namespace salt: SHA-256 of the identity public key.
+-	   Dacar namespaces are per-issuer here (unlike the RRCP node daemon,
+-	   whose sync namespace salt is a Factotum keyring file provisioned
+-	   out-of-band to peers); both sides of an attenuate/verify recompute
+-	   the same value from the anchor key. */
+-	Dacar::NamespaceHasher &hasher()
+-	{
+-		loadKeys();
+-		if(!_hasher) {
+-			RNS::Bytes salt = RNS::Cryptography::sha256(_identityPub);
+-			_hasher.reset(new Dacar::NamespaceHasher(salt));
+-		}
+-		return *_hasher;
+-	}
++	/* the dacar proto lands with the shared engine's Dacar stack
++	   (messaging-reticulum); the SolarOS build registers ed25519 and
++	   aead and answers dacar with err bad-proto meanwhile. */
+ 
+ 	/* ---- sessions --------------------------------------------------- */
+ 
+@@ -605,7 +576,6 @@
+ 		std::vector<uint8_t> input;
+ 		input.swap(s->input);
+ 		if(s->proto == "ed25519") opEd25519(s, s->attrs, input);
+-		else if(s->proto == "dacar") opDacar(s, s->attrs, input);
+ 		else if(s->proto == "aead") opAead(s, s->attrs, input);
+ 		else fail(s, "bad-proto");
+ 		zeroize(input);
+@@ -674,68 +644,6 @@
+ 		zeroize(message);
+ 		if(!valid) { fail(s, "bad-sig"); return; }
+ 		okStatus(s);
+-	}
+-
+-	void opDacar(Session *s, const std::map<std::string, std::string> &attrs,
+-	    std::vector<uint8_t> &input)
+-	{
+-		loadKeys();
+-		if(s->role == "attenuate") {
+-			std::map<std::string, std::string>::const_iterator a = attrs.find("audience");
+-			std::map<std::string, std::string>::const_iterator sc = attrs.find("scope");
+-			if(a == attrs.end() || sc == attrs.end() || a->second.size() != 32 ||
+-			    sc->second.empty()) {
+-				fail(s, "bad-param");
+-				return;
+-			}
+-			std::vector<uint8_t> grantee;
+-			if(!unhex(a->second, grantee) || grantee.size() != 16) {
+-				fail(s, "bad-param");
+-				return;
+-			}
+-			try {
+-				Dacar::Tuple tuple = Dacar::Tuple::from_plaintext(
+-				    sc->second, "read", toRns(grantee), _identityHash, hasher());
+-				Dacar::Clock clock;
+-				Dacar::Operation op(tuple, Dacar::Action::GRANT, clock.now());
+-				std::vector<RNS::Cryptography::Ed25519PrivateKey::Ptr> keys;
+-				keys.push_back(std::make_shared<RNS::Cryptography::Ed25519PrivateKey>(
+-				    RNS::Bytes(_edSeed, 32)));
+-				Dacar::Operation signedOp = op.sign(keys);
+-				RNS::Bytes payload = signedOp.to_payload();
+-				s->output = fromRns(payload);
+-				okStatus(s, "issuer=" + hex(_identityHash.data(), _identityHash.size()) +
+-				        " subject=" + a->second);
+-			} catch(const std::exception &e) {
+-				(void)e;
+-				fail(s, "bad-param");
+-			}
+-			return;
+-		}
+-		/* verify: decode the token, check the signature against the trust
+-		   anchor — v1 anchors on the host's own identity (tokens this host
+-		   minted); a pub= attribute overrides for third-party issuers */
+-		try {
+-			Dacar::Operation op = Dacar::Operation::from_payload(toRns(input));
+-			bool valid = false;
+-			std::map<std::string, std::string>::const_iterator p = attrs.find("pub");
+-			if(p != attrs.end()) {
+-				std::vector<uint8_t> pub;
+-				if(unhex(p->second, pub) && pub.size() == 32) {
+-					RNS::Bytes pk(pub.data(), pub.size());
+-					valid = op.verify(pk);
+-				}
+-			} else if(op.issuer() == _identityHash) {
+-				RNS::Bytes pk(_identityPub.data() + 32, 32); /* Ed25519 half */
+-				valid = op.verify(pk);
+-			}
+-			if(!valid) { fail(s, "bad-sig"); return; }
+-			okStatus(s, "issuer=" + hex(op.issuer().data(), op.issuer().size()) +
+-			        " subject=" + hex(op.grantee().data(), op.grantee().size()));
+-		} catch(const std::exception &e) {
+-			(void)e;
+-			fail(s, "bad-sig");
+-		}
+ 	}
+ 
+ 	void opAead(Session *s, const std::map<std::string, std::string> &attrs,
+--- a/factotum.h
++++ b/factotum.h
+@@ -35,10 +35,11 @@
+  * All files persist at 0600 under the data root. Returns 0, -1 on
+  * failure (unreadable root, bad material on disk). */
+ 
+-/* The RNS transport identity: 64 bytes (X25519 ‖ Ed25519 private key)
+- * at state/keyring/identity.key — the same file the transport loads, minted
+- * here if absent so there is exactly one writer. */
+-int factotum_keyring_identity(const char *dataRoot, uint8_t out[64]);
++/* The signing seed: 32 bytes at state/keyring/owner.seed — the stamp
++ * authority's signing half. The RNS transport identity is NOT here: it
++ * lives in the SolarOS Credentials record of the shared engine
++ * (docs/platform_solaros.md, Identity). */
++int factotum_keyring_owner_seed(const char *dataRoot, uint8_t out[32]);
+ 
+ /* The RRCP namespace privacy salt: 32 random bytes at
+  * state/keyring/ns.salt (SPEC.md §3.1 — provisioned out-of-band to peers
+@@ -57,10 +58,6 @@
+     const uint8_t *ad, size_t adn, const uint8_t *in, size_t n,
+     uint8_t **out, size_t *outn);
+ 
+-/* The owner Ed25519 seed (32 bytes): the signing half of the identity —
+- * mints Dacar/RRCP grants in the self-anchored provisioning model. */
+-int factotum_keyring_owner_seed(const char *dataRoot, uint8_t out[32]);
+-
+ #ifdef __cplusplus
+ }
+ #endif

@@ -55,3 +55,18 @@ Volvelle portable core (`uxn2_core.c`) because the dual-VM instance scheme
 platform plan records the rebase on the upstream seam as an open,
 deliberate re-vendoring decision; until the user makes that decision, this
 tree is the core.
+
+## The Factotum SolarOS adaptation
+
+`host/factotum.cpp` and `host/factotum.h` compile through
+`patches/factotum-solaros.patch`, applied at build time over the vendored
+sources. The adaptation records the shared-engine platform decision in
+code: the RNS transport identity is gone from the keyring (it lives in
+the SolarOS Credentials record of the `messaging-reticulum` engine), the
+keyring mints a standalone Ed25519 signing seed for the stamp authority
+(`state/keyring/owner.seed`), and the dacar proto — which needs the
+Dacar stack that ships inside `messaging-reticulum` — answers
+`err bad-proto` until it lands through the engine. The ed25519 and aead
+protos, the keyring master chain, and the synthetic `factotum/` session
+layer stay intact. The crypto stack comes from `crypto/` (attermann
+CryptoLib, MIT).
