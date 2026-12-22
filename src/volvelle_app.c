@@ -492,7 +492,7 @@ apps_index_write(void)
 			RomMeta rom_meta;
 			char slug_dir[SOLAR_OS_NATIVE_FS_PATH_MAX + 1];
 			char rom_path[SOLAR_OS_NATIVE_FS_PATH_MAX + 1];
-			char dotted[16];
+			char dotted[192];
 			const char *slug = entries[i].name;
 			if(entries[i].metadata.type != SOLAR_OS_NATIVE_FS_DIRECTORY)
 				continue;
@@ -600,7 +600,7 @@ launch_poll(void)
 	}
 	{
 		char slug_dir[SOLAR_OS_NATIVE_FS_PATH_MAX + 1];
-		char dotted[16];
+		char dotted[192];
 		if(fs_service->resolve(volume.workspace, "apps", slug_dir,
 			sizeof(slug_dir)) != SOLAR_OS_NATIVE_OK ||
 			fs_service->join(slug_dir, bytes, slug_dir, sizeof(slug_dir)) !=
