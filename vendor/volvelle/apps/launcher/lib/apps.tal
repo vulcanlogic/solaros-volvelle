@@ -1,0 +1,212 @@
+( SPDX-License-Identifier: EUPL-1.2 )
+( Volvelle launcher app-list engine. )
+( Inputs, written into this ROM's working directory by the host: )
+( - `apps.txt`: one app id per line; defines the list and its order )
+( - `apps.meta`: optional TSV, one line per app: id TAB name TAB flag, )
+(   where the display name and the made-for-Volvelle flag are extracted )
+(   from each ROM's Varvara metadata (the 0x57 platform degree tag) by )
+(   the host at install time. Entries without a meta line fall back to )
+(   the slug as display name and carry the warning flag. )
+( Zero-page contract: the including ROM must declare `@count $1` in zero )
+( page at 0x0003 (the host smoke test reads ram[0x0003]); referenced via ;count. )
+
+@str-apps "apps.txt 00
+@str-meta "apps.meta 00
+@str-launch "launch 00
+
+@apps-buf $200
+@apps-len $1
+@pp $2
+@prem $1
+@entry-ptr $20 ( 16 x 2-byte id pointers )
+
+@meta-buf $200
+@meta-n $1
+@mp $2
+@meta-id $20 ( 16 x 2-byte id pointers )
+@meta-name $20 ( 16 x 2-byte display-name pointers )
+@meta-desc $20 ( 16 x 2-byte description pointers )
+@meta-warn $10
+
+@list-count $1
+@list-sel $1
+@list-items $2
+@list-flags $2
+@item-buf $190 ( 16 x 25: names up to 24 chars + NUL )
+@item-w $2
+@item-idx $10 ( item -> entry index, for launching by id )
+@item-flags $10 ( item -> warning flag )
+@rb-i $1
+@rb-n $1
+@am-i $1
+@mi $1
+@nf-id $2
+@sf-n $1
+@buf-filter 10 00 ( cap[1] len[1] chars[16] )
+
+@load-apps ( -> )
+	#00 ;count STA
+	;str-apps .File/name DEO2
+	#0200 .File/length DEO2
+	;apps-buf .File/read DEO2
+	.File/success DEI2 NIP ;apps-len STA
+	apps-parse
+	apps-load-meta
+JMP2r
+
+@apps-parse ( -> )
+	;apps-buf ;pp STA2
+	;apps-len LDA ;prem STA
+	&pa-loop
+		;prem LDA ?&pa-step JMP2r
+		&pa-step
+		;pp LDA2 LDA
+		( skip NUL padding and blank lines )
+		DUP ?&pa-text !&pa-next-line
+		&pa-text
+		#0a EQU ?&pa-next-line
+		( record the entry, if there is room )
+		;count LDA #10 LTH ?&pa-record !&pa-scan
+		&pa-record
+		;pp LDA2 ;entry-ptr ;count LDA #00 SWP #0002 MUL2 ADD2 STA2
+		;count LDA INC ;count STA
+		&pa-scan
+			;prem LDA ?&pa-scan-more !&pa-done
+			&pa-scan-more
+			;pp LDA2 LDA DUP ?&pa-scan-char
+			POP !&pa-done
+			&pa-scan-char
+			#0a EQU ?&pa-terminate
+			;pp LDA2 INC2 ;pp STA2
+			;prem LDA #01 SUB ;prem STA
+			!&pa-scan
+		&pa-terminate
+			( overwrite the newline with NUL so the entry is zero-terminated )
+			#00 ;pp LDA2 STA
+			;pp LDA2 INC2 ;pp STA2
+			;prem LDA #01 SUB ;prem STA
+			!&pa-loop
+	&pa-next-line
+		( consume one blank/terminator byte and continue )
+		;prem LDA #01 SUB ;prem STA
+		;pp LDA2 INC2 ;pp STA2
+		!&pa-loop
+	&pa-done
+JMP2r
+
+
+@apps-rebuild ( -> )
+	( rebuild the LIST widget record from the filter buffer )
+	#00 ;list-count STA
+	#00 ;list-sel STA
+	;item-buf ;item-w STA2
+	#00 ;rb-i STA
+	&rb-loop
+		;rb-i LDA #00 SWP ;count LDA #00 SWP LTH2 ?&rb-entry
+		!&rb-done
+		&rb-entry
+		;entry-ptr ;rb-i LDA #00 SWP #0002 MUL2 ADD2 LDA2
+		;buf-filter INC2 LDA #00 EQU ?&rb-keep
+		DUP2 apps-match ?&rb-keep
+		POP2 !&rb-skip
+		&rb-keep
+		( the raw id is no longer needed )
+		POP2
+		( display name + warning flag for this entry )
+		;rb-i LDA #00 SWP apps-entry-info ( name* flag )
+		( flag -> item-flags[i], entry index -> item-idx[i] )
+		;item-flags ;list-count LDA #00 SWP ADD2 STA
+		;rb-i LDA ;item-idx ;list-count LDA #00 SWP ADD2 STA
+		( name -> item-buf )
+		apps-emit
+		;list-count LDA INC ;list-count STA
+		&rb-skip
+		;rb-i LDA INC ;rb-i STA
+		!&rb-loop
+	&rb-done
+	( point the list record at the freshly built items )
+	;item-buf ;list-items STA2
+	;item-flags ;list-flags STA2
+JMP2r
+
+@apps-emit ( name* -> )
+	( copy one NUL-terminated name into the items buffer, truncated to 24 )
+	STH2
+	#00 ;rb-n STA
+	&em-loop
+		;rb-n LDA #18 LTH ?&em-go !&em-cap
+		&em-go
+		STH2kr ;rb-n LDA #00 SWP ADD2 LDA DUP ?&em-store
+		!&em-term
+		&em-store
+		;item-w LDA2 STA
+		;item-w LDA2 INC2 ;item-w STA2
+		;rb-n LDA INC ;rb-n STA
+		!&em-loop
+	&em-cap
+	!&em-z
+	&em-term
+	POP
+	&em-z
+	#00 ;item-w LDA2 STA
+	;item-w LDA2 INC2 ;item-w STA2
+	POP2r
+JMP2r
+
+@apps-launch ( -> )
+	( write the selected item's app id to the `launch` contract file )
+	;list-count LDA #00 EQU ?&al-done
+	;item-idx ;list-sel LDA #00 SWP ADD2 LDA
+	#00 SWP #0002 MUL2 ;entry-ptr ADD2 LDA2
+	;str-launch .File/name DEO2
+	DUP2 str-len .File/length DEO2
+	.File/write DEO2
+	&al-done
+JMP2r
+
+@apps-match ( id* -- flag )
+	( case-insensitive prefix match against the filter buffer )
+	#00 ;am-i STA
+	STH2
+	&am-loop
+		;am-i LDA ;buf-filter INC2 LDA EQU ?&am-yes
+		( filter char, lowercased )
+		;buf-filter INC2 INC2 ;am-i LDA #00 SWP ADD2 LDA
+		DUP #41 LTH ?&am-fc
+		DUP #5a GTH ?&am-fc
+		#20 ADD
+		&am-fc
+		( id char: RST top is still id* here, so load before any STH )
+		STH2kr ;am-i LDA #00 SWP ADD2 LDA
+		DUP #41 LTH ?&am-ic
+		DUP #5a GTH ?&am-ic
+		#20 ADD
+		&am-ic
+		EQU ?&am-next
+		POP2r #00 JMP2r
+		&am-next
+		;am-i LDA INC ;am-i STA
+		!&am-loop
+	&am-yes
+	POP2r #01
+JMP2r
+
+@apps-set-filter ( str* -- )
+	( install str as the filter buffer content )
+	#00 ;sf-n STA
+	STH2
+	&sf-loop
+		STH2kr LDA DUP ?&sf-store
+		POP
+		POP2r
+		;sf-n LDA ;buf-filter INC2 STA
+		JMP2r
+		&sf-store
+		;buf-filter INC2 INC2 ;sf-n LDA #00 SWP ADD2 STA
+		STH2r INC2 STH2
+		;sf-n LDA INC ;sf-n STA
+		!&sf-loop
+
+@apps-set-filter-empty ( -> )
+	#00 ;buf-filter INC2 STA
+JMP2r

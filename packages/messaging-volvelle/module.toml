@@ -1,0 +1,19 @@
+schema_version = 2
+type = "library"
+id = "messaging-volvelle"
+name = "Volvelle contacts and messages provider"
+version = "0.1.0"
+description = "The Volvelle provider class for the SolarOS contacts and messages stores, loaded by the volvelle-spool worker."
+target = "esp32s3"
+native_abi = 1
+lifecycle_abi = 1
+minimum_host_api_size = 24
+required_capabilities = ["psram"]
+artifact = "messaging-volvelle.library.elf"
+required_services = [
+    { name = "contacts", abi = 1, minimum_struct_size = 40 },
+    { name = "messages", abi = 1, minimum_struct_size = 188 },
+    { name = "messages.provider", abi = 1, minimum_struct_size = 48 },
+    { name = "fs", abi = 1, minimum_struct_size = 80 },
+    { name = "libc", abi = 1, minimum_struct_size = 72 },
+]

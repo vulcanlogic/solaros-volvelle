@@ -1,0 +1,391 @@
+( SPDX-License-Identifier: EUPL-1.2 )
+( Volvelle Widget Gallery - 100K )
+( Assemble: drifblim gallery.tal gallery.rom )
+( Run: uxnemu gallery.rom )
+
+|00 @System &vector $2 &wst $1 &rst $1 &pad $4 &r $2 &g $2 &b $2 &debug $1 &state $1
+|20 @Screen &vector $2 &width $2 &height $2 &auto $1 &pad $1 &x $2 &y $2 &addr $2 &pixel $1 &sprite $1
+|80 @Controller &vector $2 &button $1 &key $1
+|90 @Mouse &vector $2 &x $2 &y $2 &state $1 &pad $3 &scrollx $2 &scrolly $2
+|a0 @File &vector $2 &success $2 &stat $2 &delete $1 &append $1 &name $2 &length $2 &read $2 &write $2
+|0050 @ui-zp
+	&form* $2 ( Active widget descriptor table pointer )
+	&focus* $2 ( Currently focused 12-byte widget descriptor )
+	&title* $2 ( Top bar title string )
+	&hints* $2 ( Bottom bar hint string )
+	&toast* $2 ( Transient toast message pointer, 0 = none )
+	&toast-ttl $1 ( Remaining frames for toast )
+	&dirty $1 ( Bit 0: full/chrome redraw, Bit 1: focus/widget redraw )
+	&scroll-y $2 ( Vertical scroll offset in pixels )
+	&off-x $2 ( Viewport horizontal centering offset )
+	&off-y $2 ( Viewport vertical centering offset )
+	&ptr-down $1 ( Pointer active flag )
+	&ptr-hold $1 ( Frames held without exceeding slop )
+	&ptr-drag $1 ( 1 = gesture locked to vertical scroll )
+	&down-x* $2 ( Pointer down X )
+	&down-y* $2 ( Pointer down Y )
+	&last-y* $2 ( Previous frame Y for scroll delta )
+	&ctx-open $1 ( 1 = bottom contextual action bar active )
+	&font-scale $1 ( Active font zoom step: 0 compact 8x8, 1 standard 8x16, 2 large 16x24 )
+	&cell-w $1 ( Active cell width in px: 8 / 8 / 16 )
+	&cell-h $1 ( Active cell height in px: 8 / 16 / 24 )
+	&widget-h $1 ( Interactive band height: cell-h, doubled at compact )
+	&inter $1 ( Grid rows per interactive band: 2 at compact, else 1 )
+
+( the theme module's state registers: theme/polar, theme/user-pol,
+  theme/user — declared by the consumer, see lib/theme.tal )
+
+
+( the theme module's state registers: theme/polar, theme/user-pol,
+  theme/user — declared by the consumer, see lib/theme.tal )
+@theme &polar $1 &user-pol $1 &user $6
+
+|0100 ( -> )
+	;meta #06 DEO2
+
+	( user .theme first, HIG Day fallback when absent — app.md §5.2 )
+	theme/load
+
+	;on-frame .Screen/vector DEO2
+	;on-key .Controller/vector DEO2
+	;on-ptr .Mouse/vector DEO2
+
+	;gallery-form ;title-str #0000 ui/init
+	.Screen/width DEI2 .Screen/height DEI2 menubar/resize
+	menubar/init
+	( bar renders ink-on-paper per hig §2.5; menubar/init sets blend 1 )
+	;cat-main menubar/set-cat
+	;w-text ui/focus
+	#03 ui/mark-dirty
+BRK
+
+@on-frame ( -> )
+	( resize watch first, every frame: hosts change Screen/width/height
+	  after the first paint (window manager, device rotation), and the
+	  dirty gate below must not swallow that repaint )
+	.Screen/width DEI2 ;vp-w LDA2 NEQ2 ?&resized
+	.Screen/height DEI2 ;vp-h LDA2 NEQ2 ?&resized
+	!&resized-done
+	&resized
+		.Screen/width DEI2 ;vp-w STA2
+		.Screen/height DEI2 ;vp-h STA2
+		#03 ui/mark-dirty
+	&resized-done
+	( Large-grid re-layout: swap forms when the zoom step changes —
+	  the 20x10 Large grid drops the buttons row (the menu bar carries
+	  the same verbs) and compresses the rows )
+	( the scale byte is POPped on every path so ui/tick is never
+  entered with a stray operand )
+	( the split demo owns form*/focus* while registered: skip the
+	  Large-grid form swap, the split panes are their own forms )
+	;ui/split-rec* LDA2 #0000 NEQ2 ?&split-live
+	.ui-zp/font-scale LDZ DUP ;last-scale LDA EQU ?&scale-eq
+	DUP ;last-scale STA
+	#02 EQU ?&to-large
+		;gallery-form .ui-zp/form* STZ2
+		;w-text ui/focus
+		!&form-swapped
+	&to-large
+		;gallery-form-l .ui-zp/form* STZ2
+		;w-text-l ui/focus
+	&form-swapped
+	POP
+	#03 ui/mark-dirty
+	!&scale-done
+	&split-live
+	!&scale-done
+	&scale-eq
+	POP
+	&scale-done
+	( skip the frame entirely when nothing is dirty — except while a
+	  toast is up, whose countdown must advance even on idle frames; the
+	  expiry marks a full dirty and the next frame restores the bar )
+	.ui-zp/toast-ttl LDZ #00 NEQ ?&tick-go
+	.ui-zp/dirty LDZ #00 EQU ?&frame-done
+	&tick-go
+	ui/tick
+	( apply the selected theme when it changes; re-dirtying after the
+	  tick's clear costs one extra frame only on the change frame itself )
+	;val-select LDA DUP ;last-theme LDA EQU ?&theme-eq
+	DUP ;last-theme STA
+	#00 SWP #0006 MUL2 ;palettes ADD2
+	DUP2 LDA2 .System/r DEO2 INC2 INC2 LDA2k .System/g DEO2 INC2 INC2 LDA2 .System/b DEO2
+	#02 ui/mark-dirty
+	!&theme-done
+	&theme-eq
+	POP
+	&theme-done
+	( chrome redraw: repaint the menu bar on the bottom row unless a
+	  toast or the contextual bar temporarily owns it; the bar scale
+	  follows ui/set-scale so hosts and Alt+T stay in step )
+	.ui-zp/toast-ttl LDZ ?&frame-done
+	.ui-zp/ctx-open LDZ ?&frame-done
+	.Screen/width DEI2 .Screen/height DEI2 menubar/resize
+	.ui-zp/font-scale LDZ menubar/set-scale
+	menubar/draw
+	&frame-done
+BRK
+
+( --- Interactive Callbacks --- )
+
+@on-key ( -> )
+	( the menu bar gets first claim: Alt+<letter> and softkeys )
+	menubar/on-key ?&key-done
+	( Alt+I: theme polarity flip, before printable-key handling; gated
+  on the Alt button bit like menubar/on-key, so a plain i meant for
+  the text widget reaches ui/on-key untouched. EQU on both sides:
+  AND must combine flags, not a raw bit with a flag. )
+	.Controller/button DEI #02 EQU .Controller/key DEI #69 EQU AND ?&theme-flip
+	ui/on-key
+	&key-done
+BRK
+	&theme-flip
+	theme/flip
+BRK
+
+@on-ptr ( -> )
+	menubar/on-pointer
+	ui/on-ptr
+BRK
+
+@on-save ( -> )
+	;dump-path ;gallery-form ui/kv-save
+	;msg-saved ui/toast
+BRK
+
+@on-reset ( -> )
+	#00 ;val-toggle STA
+	#00 ;val-select STA
+	#002a ;val-number STA2
+	#00 ;val-list #0001 ADD2 STA
+	( toast marks a full dirty: the tick's full draw now repaints the
+  widgets too, so the reset values land on screen with no extra mark )
+	;msg-reset ui/toast
+BRK
+
+@on-quit ( -> )
+	#01 .System/state DEO
+BRK
+
+@on-zoom ( -> )
+	( demo hook for the three-step font zoom, HIG §4.3; the Tier-A
+	  host intercepts Alt+T and drives ui/set-scale directly )
+	ui/scale-cycle
+BRK
+
+@on-split ( -> )
+	( split demo, hig.md §10: master catalog + detail editor; the verb
+	  toggles between the gallery form and the split view )
+	.ui-zp/form* LDZ2 ;split-master EQU2 ?&leave-split
+	;split-master .ui-zp/form* STZ2
+	;split-title .ui-zp/title* STZ2
+	;hints-split .ui-zp/hints* STZ2
+	;split-rec ui/split
+JMP2r
+	&leave-split
+	;split-rec LDA2 LDA2 ( the widget the split last focused )
+	;gallery-form .ui-zp/form* STZ2
+	#0000 ;ui/split-rec* STA2
+	;title-str .ui-zp/title* STZ2
+	#0000 .ui-zp/hints* STZ2
+	;w-text ui/focus
+	#03 ui/mark-dirty
+JMP2r
+
+@on-split-back ( -> ) ui/split-back JMP2r
+
+@on-about ( -> ) ;slip-rec ui/slip JMP2r
+@on-slip-close ( -> ) ui/slip-close JMP2r
+
+( --- About slip --- )
+
+@slip-form
+	01 01 01 10 =slip-text 0000 0000 0000
+	06 02 01 06 =slip-done =on-slip-close 0000 0000
+	00
+
+@slip-rec
+	=slip-form
+	=slip-title
+
+@slip-title "About 00
+@slip-text "Volvelle 20 "gallery 20 "ROM 00
+@slip-done "Done 00
+
+( --- Split Demo Forms: catalog master + editor detail --- )
+
+@split-master
+	01 01 00 14 =hdr-cat 0000 0000 0000
+	07 02 01 12 =val-list 0000 0000 0000
+	00
+
+@split-detail
+	01 01 00 0c =hdr-edit 0000 0000 0000
+	02 02 01 0a =buf-text 0000 0000 0000
+	06 03 01 06 =btn-back =on-split-back 0000 0000
+	00
+
+@split-rec
+	=split-master
+	=split-detail
+	14 ( S: 20-cell master column at the Large tier )
+	00 ( pane: master )
+	=split-title
+
+@hdr-cat "Catalog 00
+@hdr-edit "Editor 00
+@split-title "Catalog 00
+@hints-split "Tab 20 "cycle 2c 20 "Enter 20 "open 00
+@btn-back "Done 00
+
+( --- 7-Widget Showcase Descriptor Table --- )
+( 12-byte descriptors: type row col width val* sub* key* pad )
+
+@gallery-form
+	( 1. HEADER )
+	01 01 00 28 =hdr-inputs 0000 0000 0000
+
+	( 2. TEXT: Editable string input )
+	@w-text 02 02 01 26 =buf-text 0000 =k-text 0000
+
+	( 3. TOGGLE: Boolean checkbox )
+	@w-toggle 03 03 01 26 =val-toggle =lbl-toggle =k-toggle 0000
+
+	( 4. SELECT: Enum cycle )
+	@w-select 04 04 01 26 =val-select =opt-theme =k-theme 0000
+
+	( 5. NUMBER: Clamped integer stepper [0..100] )
+	@w-number 05 05 01 26 =val-number =lim-number =k-num 0000
+
+	( 6. HEADER + LIST: Cycleable item selector )
+	01 07 00 28 =hdr-list 0000 0000 0000
+	@w-list 07 08 01 26 =val-list 0000 0000 0000
+
+	( 7. HEADER + BUTTONS: action triggers, also reachable from the )
+	( menu bar on the bottom row via the manifest table )
+	01 0c 00 28 =hdr-actions 0000 0000 0000
+	@w-btn1 06 0d 01 09 =btn-save =on-save 0000 0000
+	@w-btn2 06 0d 0b 07 =btn-reset =on-reset 0000 0000
+	@w-btn3 06 0d 13 06 =btn-quit =on-quit 0000 0000
+	@w-btn4 06 0d 1a 06 =btn-zoom =on-zoom 0000 0000
+
+	00
+
+( --- Large-Grid Form: hig.md §4.3, 20x10 cells --- )
+( Swapped in when the zoom step reaches Large: the buttons move to
+  the menu bar's verbs and the list becomes the last widget so its
+  viewport-fit row cap keeps every item above the bottom bar )
+
+@gallery-form-l
+	@w-text-l 02 01 01 12 =buf-text 0000 =k-text 0000
+	03 02 01 12 =val-toggle =lbl-toggle =k-toggle 0000
+	04 03 01 12 =val-select =opt-theme =k-theme 0000
+	05 04 01 12 =val-number =lim-number =k-num 0000
+	@w-list-l 07 05 01 12 =val-list 0000 0000 0000
+	00
+
+( --- Widget Backing Data --- )
+
+( cap 0x18: header 3B + 24 chars + NUL = 28B reserved )
+@buf-text 18 0a 0a "Hello 20 "Uxn! 00 $0e
+@vp-w $2
+@vp-h $2
+@last-theme 00
+@last-scale 01
+@val-toggle 01
+@val-select 00
+@val-number 002a ( 42 )
+@lim-number 0000 0064 ( 0..100 )
+
+@palettes
+	f0a4 f0a4 f0a4 ( Day: HIG c0 paper white, c1 ink, c2 hairline, c3 accent )
+	0f5c 0f5c 0f5c ( Night: HIG inverted c0 black, c1 white, c2 dim, c3 pale )
+
+@opt-theme
+	02
+	"Theme: 20 "Day 00
+	"Theme: 20 "Night 00
+
+@val-list
+	08 00 =list-items =list-flags
+
+@list-flags
+	00 00 00 00 00 00 00 00
+
+@list-items
+	"Item 20 "1: 20 "Reticulum 20 "LoRa 20 "Node 00
+	"Item 20 "2: 20 "RRCP 20 "Spool 20 "Queue 00
+	"Item 20 "3: 20 "Signal 20 "K 20 "Logbook 00
+	"Item 20 "4: 20 "Dacar 20 "Factotum 20 "Key 00
+	"Item 20 "5: 20 "Spool 20 "Watcher 00
+	"Item 20 "6: 20 "Mail 20 "Fecher 00
+	"Item 20 "7: 20 "Kosync 20 "Peer 00
+	"Item 20 "8: 20 "Snarf 20 "Clipboard 00
+
+( --- Chrome & Labels --- )
+
+@title-str "Volvelle 20 "Widget 20 "Gallery 00
+@dump-path "gallery-state.kv 00
+
+@hdr-inputs "1-5: 20 "CORE 20 "INPUT 20 "WIDGETS 00
+@hdr-list "6: 20 "LIST 20 "SELECTOR 20 "(LEFT/RIGHT/TAP) 00
+@hdr-actions "7: 20 "ACTION 20 "BUTTONS 00
+
+@lbl-toggle "Enable 20 "Off-Grid 20 "Sync 00
+@btn-save "Dump 20 "KV 00
+@btn-reset "Reset 00
+@btn-quit "Quit 00
+@btn-zoom "Zoom 00
+
+@msg-saved "Dumped 20 "to 20 "gallery-state.kv 00
+@msg-reset "Widgets 20 "reset 20 "to 20 "defaults 00
+
+@k-text "greeting 00
+@k-toggle "sync 00
+@k-theme "theme 00
+@k-num "answer 00
+
+( --- Menu Bar Manifest (hig.md §8.1 tag 0xa0) --- )
+( One category: the bar replaces the old hint line; the capital letter
+  of each verb marks its Alt binding, Psion-style. )
+
+@manifest/dat
+@cat-main _{ =dict/main
+	02 "d =on-save =dict/dump
+	02 "r =on-reset =dict/reset
+	02 "s =on-split =dict/split
+	02 "a =on-about =dict/about
+	02 "q =on-quit =dict/quit
+	02 "t =on-zoom =dict/zoom
+	}
+( ) 00
+
+@dict/main "Main 00
+	&dump "Dump 20 "KV 00
+	&reset "Reset 00
+	&split "Split 00
+	&about "About 00
+	&zoom "Zoom 00
+	&quit "Quit 00
+
+@meta
+	00 ( version )
+	( one NUL-terminated block, newline-separated lines )
+	"Volvelle 20 "Gallery 0a
+	"bergie 0a
+	"2025-11-28 0a
+	"Widget 20 "gallery 20 "showcasing 20 "the 20 "Volvelle 20 "UI 20 "framework 00
+	04 ( fields )
+	56 0050 ( Varvara 80K )
+	57 0064 ( Volvelle platform 100K )
+	a0 =manifest/dat ( menu bar categories, hig.md §8.1 )
+	83 =appicon ( 24x24 2bpp chr icon )
+
+~../../lib/ui/all.tal
+
+@appicon
+~appicon.tal
+
+~../../lib/manifest.tal
+~../../lib/menubar.tal
+~../../lib/theme.tal

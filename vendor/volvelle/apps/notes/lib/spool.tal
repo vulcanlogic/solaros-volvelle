@@ -1,0 +1,239 @@
+( SPDX-License-Identifier: EUPL-1.2 )
+( spool.tal - RRCP spool client helpers for the notes logbook ROM:
+  queue an outbound entry job into spool/out/notes, and drain receipts
+  from spool/in/notes. Plain-text job format per utility.md 7.6 and
+  components.md 4; the zero-page variables it uses are declared in the
+  including ROM. )
+( --- job queuing --- )
+
+( seq-next: load the 8-digit counter from notes.seq (absent = start at
+  00000001), bump it with carry, and write it back — the counter is the
+  ROM's own state file, single-writer, no directory scan needed )
+@seq-next ( -- )
+	;path-seq .File/name DEO2
+	#0008 .File/length DEO2
+	;seq-buf .File/read DEO2
+	.File/success DEI2 #0008 EQU2 ?&sn-have
+	( absent or short: seed 00000000, then the bump makes 00000001 )
+	;seq-buf ;str-zeros cp-str
+	&sn-have
+	( bump: walk the digits right-to-left with carry )
+	#07 .carry-i STZ
+	&sn-bump
+		.carry-i LDZ #00 SWP ;seq-buf ADD2
+		DUP2 LDA #39 LTH ?&sn-inc
+		( a 9: wrap this digit to 0 and carry left )
+		#30 ROT ROT STA
+		.carry-i LDZ #00 EQU ?&sn-wrap
+		.carry-i LDZ #01 SUB DUP .carry-i STZ
+		!&sn-bump
+	&sn-inc
+		DUP2 LDA INC ROT ROT STA
+		!&sn-done
+	&sn-wrap
+		( all nines: wrap to 00000001 )
+		;seq-buf ;str-zeros cp-str
+		#31 ;seq-buf #0007 ADD2 STA
+	&sn-done
+	( write the counter back )
+	;path-seq .File/name DEO2
+	#0008 .File/length DEO2
+	;seq-buf .File/write DEO2
+JMP2r
+
+@str-zeros "00000000 00
+@path-seq "notes.seq 00
+
+@queue-entry ( -> )
+	seq-next
+	( the job body: schema header, blank line, text, terminator )
+	;job-buf ;str-schema cp-str
+	;job-buf ;str-text cat-str
+	;job-buf ;buf-new #0003 ADD2 cat-str
+	;job-buf ;str-lf cat-str
+	;job-buf ;str-end cat-str
+	( the length = the built buffer's NUL-terminated byte count )
+	;job-buf slen .job-len STZ2
+	( the file name: spool/out/notes/<seq8>.msg — the digits come from
+	  the counter buffer itself )
+	;path-work ;path-out-dir cp-str
+	;path-work ;seq-buf cat-str
+	;path-work ;str-dotmsg cat-str
+	( deliver )
+	;path-work .File/name DEO2
+	.job-len LDZ2 .File/length DEO2
+	;job-buf .File/write DEO2
+JMP2r
+
+( --- receipts --- )
+
+@poll-receipts ( -> )
+	( one receipt per poll: the lowest .msg in spool/in/notes — read
+	 the id, toast, consume the file. Stack discipline: the dir pointer
+	 lives on the working stack through the scan and name copy, then is
+	 popped; the receipt pointer lives through the id scan, then popped )
+	;path-in-dir .File/name DEO2
+	#00fe .File/length DEO2
+	;buf-dir .File/read DEO2
+	.File/success DEI2 #0000 EQU2 ?&pr-done
+	( NUL-terminate the listing at the read length: buf-dir keeps stale
+	  bytes from longer listings, and the NUL-scan must not walk into them.
+	  STA pops the address from the top: value first, address second )
+	;buf-dir .File/success DEI2 ADD2 #00 SWP STA
+	( find the first entry: after the first TAB )
+	;buf-dir
+	&pr-scan
+		LDAk #00 EQU ?&pr-scan-done
+		LDAk #09 EQU ?&pr-found
+		INC2 !&pr-scan
+	&pr-scan-done
+		POP2
+		!&pr-done
+	&pr-found
+		INC2
+		( the name runs to the LF; append it to the route path )
+		;path-in-ent ;path-in-dir cp-str
+		( park cp-dst at path-in-ent's NUL, then copy the name in place:
+		  the dir pointer stays on the stack, LDAk keeps it )
+		;path-in-ent .cp-dst STZ2
+		&pr-adv
+			.cp-dst LDZ2 LDA #00 EQU ?&pr-name
+			.cp-dst LDZ2 INC2 .cp-dst STZ2
+			!&pr-adv
+		&pr-name
+			LDAk #0a EQU ?&pr-name-done
+			LDAk #00 EQU ?&pr-name-done
+			LDAk .cp-dst LDZ2 STA
+			.cp-dst LDZ2 INC2 .cp-dst STZ2
+			INC2
+			!&pr-name
+		&pr-name-done
+		#00 .cp-dst LDZ2 STA
+		( only .msg files are receipts — the publisher keeps a .seq
+		  counter beside them, so skip every other entry: park the dir
+		  pointer on the return stack, check the name's last four
+		  bytes, and resume the scan at the next listing line )
+		STH2
+		.cp-dst LDZ2 #0004 SUB2
+		DUP2 ;path-in-ent LTH2 ?&pr-next
+		LDAk #2e NEQ ?&pr-next
+		INC2 LDAk #6d NEQ ?&pr-next
+		INC2 LDAk #73 NEQ ?&pr-next
+		INC2 LDAk #67 NEQ ?&pr-next
+		POP2
+		( a receipt: the dir pointer has served )
+		STH2r POP2
+		!&pr-read
+		&pr-next
+			POP2
+			STH2r
+			INC2 ( past this line's LF, on to the next entry )
+			!&pr-scan
+	&pr-read
+		;path-in-ent .File/name DEO2
+		#0080 .File/length DEO2
+		;buf-receipt .File/read DEO2
+		.File/success DEI2 #0000 EQU2 ?&pr-done
+			( the id follows "id: " — find the colon, then the space )
+		;buf-receipt
+		&pr-id
+			LDAk #00 EQU ?&pr-skip
+			LDAk #3a EQU ?&pr-colon
+			INC2 !&pr-id
+		&pr-skip
+			POP2
+			!&pr-done
+		&pr-colon
+			INC2
+			LDAk #20 EQU ?&pr-sp
+			INC2 !&pr-colon
+		&pr-sp
+			INC2
+			( copy 8 chars forward into the toast buffer )
+			#00 .toast-i STZ
+			&pr-copy
+				.toast-i LDZ #08 EQU ?&pr-toast
+				DUP2 LDA ;toast-id .toast-i LDZ #00 SWP ADD2 STA
+				INC2
+				.toast-i LDZ INC DUP .toast-i STZ
+				POP
+				!&pr-copy
+		&pr-toast
+			POP2
+					( consume the receipt: read = delete, the Maildir rule —
+			  delete is a 1-byte port: any nonzero byte deletes )
+			#01 .File/delete DEO
+			;msg-synced ;str-synced-head cp-str
+			;msg-synced ;toast-id cat-str
+			;msg-synced ;str-bracket cat-str
+			;msg-synced ui/toast
+	&pr-done
+JMP2r
+
+
+( --- string helpers: zero-page pointer style --- )
+
+( slen: NUL-terminated byte count. The loop keeps [count ptr]
+(bottom→top); POP2 drops the final pointer and leaves the count )
+@slen ( buf* -- len* )
+	#0000 SWP2
+	&sl-loop
+		LDAk #00 EQU ?&sl-done
+		INC2 SWP2 INC2 SWP2
+		!&sl-loop
+	&sl-done
+	POP2
+JMP2r
+
+
+( cp-str: copy src's NUL-terminated bytes into dst, including the NUL )
+@cp-str ( dst* src* -- )
+	( the top of stack is src*: store it first )
+	.cp-src STZ2
+	.cp-dst STZ2
+	( plain LDA: the LDZ2-fetched address must be consumed, not kept —
+	  a keep would duplicate it on the stack every iteration )
+	&cps-loop
+		.cp-src LDZ2 LDA #00 EQU ?&cps-done
+		.cp-src LDZ2 LDA .cp-dst LDZ2 STA
+		.cp-dst LDZ2 INC2 .cp-dst STZ2
+		.cp-src LDZ2 INC2 .cp-src STZ2
+		!&cps-loop
+	&cps-done
+	#00 .cp-dst LDZ2 STA
+JMP2r
+
+( cat-str: append src's bytes at dst, then the NUL )
+@cat-str ( dst* src* -- )
+	.cp-src STZ2
+	.cp-dst STZ2
+	( walk dst to its NUL first: plain LDA consumes the address,
+	  LDAk in a loop would leak a short per iteration )
+	&cat-adv
+		.cp-dst LDZ2 LDA #00 EQU ?&cat-start
+		.cp-dst LDZ2 INC2 .cp-dst STZ2
+		!&cat-adv
+	&cat-start
+	&cat-loop
+		( each use re-fetches the pointer: LDA consumes its address, so a
+		  second load needs a second LDZ2 — no kept addresses, no leaks )
+		.cp-src LDZ2 LDA #00 EQU ?&cat-done
+		.cp-src LDZ2 LDA .cp-dst LDZ2 STA
+		.cp-dst LDZ2 INC2 .cp-dst STZ2
+		.cp-src LDZ2 INC2 .cp-src STZ2
+		!&cat-loop
+	&cat-done
+	#00 .cp-dst LDZ2 STA
+JMP2r
+
+( --- spool strings and buffers (code-segment data) --- )
+
+@str-schema "schema: 20 "notes/entry 0a 0a 00
+@str-text "text: 20 00
+@str-end "--end-- 0a 00
+@str-dotmsg ".msg 00
+@str-synced-head "[ 20 "SYNCED 20
+@str-lf 0a 00
+@str-bracket "] 00
+@path-out-dir "spool/out/notes/ 00
+@path-in-dir "spool/in/notes/ 00

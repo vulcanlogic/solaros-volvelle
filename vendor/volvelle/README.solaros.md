@@ -1,0 +1,49 @@
+# Volvelle vendoring provenance
+
+Vendored from the Volvelle monorepo (`github.com/vulcanlogic/volvelle`,
+branch `main`) at commit `9fe2bb5` ("Plan SolarOS contacts and messaging
+integration in the platform doc"), retrieved 2026-12-22. Module sources are
+EUPL-1.2; vendored trees keep their upstream licenses.
+
+This checkout never edits the vendored sources in place. A needed change is
+one deliberate re-vendoring act with a fresh commit from the monorepo. The
+matching vendoring notes for the shared networking set
+(microReticulum, RRCP, Dacar, monocypher) live in the `solaros-reticulum`
+checkout; its build stages those trees, so the two checkouts track the same
+pinned revisions.
+
+## Trees
+
+- `host/`: the portable host layer from `platform/macos/src`: the
+  platform-neutral VM lifecycle and service cadence (`host_core.c`), the
+  synthetic `sys/` tree (`sys_tree.c`), the context engine (`context.c`),
+  the policy layer, the ROM metadata and frame state helpers, the status
+  chrome VM (`status_vm.c`), Factotum (`factotum.cpp`), the host graph
+  runtime (`host_graph.cpp`), and the notification spool (`notify.c`). The
+  POSIX file adapter (`fs_port_posix.c`) and clock port stay for the host
+  tests. The core lives in `host/core/` (`uxn2_core.c`, `uxn2_core.h`,
+  `instance.h`): the vendored uxn2 VM and devices with the SDL application
+  layer removed. This is the seam every Volvelle host compiles against.
+  Local changes so far: none; the bring-up port replaces the POSIX file and
+  socket calls with the SolarOS `fs`, `stream`, and `stream.tcp` services
+  through a new port file, never by editing these sources.
+- `apps/`: the Volvelle application ROM sources (`launcher`, `status`,
+  `notes`, and the test fixtures). The system chrome ROMs
+  (`launcher.rom`, `status.rom`) assemble from these sources with the stock
+  `uxnasm` before the module embeds them; assembly happens on the host,
+  never on the device.
+- `fonts/`: the Atkinson and Ceva font sources (`fonts.md` licenses apply).
+- `microflo/`: MicroFlo (`modernize` branch), the host graph runtime for the
+  E7 contract, licensed MIT. Runs inside the spool worker.
+- `uxnasm/`: the stock uxnasm assembler (MIT), used by the host-side
+  assembly step only. Never modified.
+
+## Relationship to the solaros-uxn core
+
+The `solaros-uxn` checkout vendors the stock 79K console core
+(`uxn_core.h`) behind its `uxn_platform.h` seam. This checkout keeps the
+Volvelle portable core (`uxn2_core.c`) because the dual-VM instance scheme
+(`instance.h`) and the whole host layer compile against its surface. The
+platform plan records the rebase on the upstream seam as an open,
+deliberate re-vendoring decision; until the user makes that decision, this
+tree is the core.

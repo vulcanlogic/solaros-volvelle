@@ -1,0 +1,20 @@
+( SPDX-License-Identifier: EUPL-1.2 )
+|00 @System &vector $2 &expansion $2 &wst $1 &rst $1 &meta $2 &r $2 &g $2 &b $2 &debug $1 &state $1
+|20 @Screen &vector $2 &width $2 &height $2 &auto $1 &pad $1 &x $2 &y $2 &addr $2 &pixel $1 &sprite $1
+|0100
+	;meta #06 DEO2
+	#0f0f .System/r DEO2
+	#0f0f .System/g DEO2
+	#0f0f .System/b DEO2
+	BRK
+@buf $400
+@meta
+	00 ( version )
+	( one NUL-terminated block, newline-separated lines )
+	"Padtest 0a
+	"bergie 0a
+	"2025-11-28 0a
+	"testing 20 "pads 00
+	02 ( fields )
+	56 0050
+	57 0064

@@ -1,0 +1,341 @@
+( SPDX-License-Identifier: EUPL-1.2 )
+( notes.rom - Logbook utility: plain-text log over notes/log.md with
+  RRCP spool sync jobs. The reference utility for the Volvelle demo stack:
+  standalone-first (the log works with no host at all), spool jobs queue
+  either way, and the host graph answers receipts from spool/in/notes.
+  app.md 100K: keyboard-first, chrome discipline, two-tone legible. )
+
+|00 @System &vector $2 &expansion $2 &wst $1 &rst $1 &meta $2 &r $2 &g $2 &b $2 &debug $1 &state $1
+|10 @Console &vector $2 &read $5 &type $1 &write $1 &error $1
+|20 @Screen &vector $2 &width $2 &height $2 &auto $1 &pad $1 &x $2 &y $2 &addr $2 &pixel $1 &sprite $1
+|80 @Controller &vector $2 &button $1 &key $1
+|90 @Mouse &vector $2 &x $2 &y $2 &state $1 &pad $3 &scrollx $2 &scrolly $2
+|a0 @File &vector $2 &success $2 &stat $2 &delete $1 &append $1 &name $2 &length $2 &read $2 &write $2
+|0050 @ui-zp
+	&form* $2 ( Active widget descriptor table pointer )
+	&focus* $2 ( Currently focused 12-byte widget descriptor )
+	&title* $2 ( Top bar title string )
+	&hints* $2 ( Bottom bar hint string )
+	&toast* $2 ( Transient toast message pointer, 0 = none )
+	&toast-ttl $1 ( Remaining frames for toast )
+	&dirty $1 ( Bit 0: full/chrome redraw, Bit 1: focus/widget redraw )
+	&scroll-y $2 ( Vertical scroll offset in pixels )
+	&off-x $2 ( Viewport horizontal centering offset )
+	&off-y $2 ( Viewport vertical centering offset )
+	&ptr-down $1 ( Pointer active flag )
+	&ptr-hold $1 ( Frames held without exceeding slop )
+	&ptr-drag $1 ( 1 = gesture locked to vertical scroll )
+	&down-x* $2 ( Pointer down X )
+	&down-y* $2 ( Pointer down Y )
+	&last-y* $2 ( Previous frame Y for scroll delta )
+	&ctx-open $1 ( 1 = bottom contextual action bar active )
+	&font-scale $1 ( Active font zoom step: 0 compact 8x8, 1 standard 8x16, 2 large 16x24 )
+	&cell-w $1 ( Active cell width in px: 8 / 8 / 16 )
+	&cell-h $1 ( Active cell height in px: 8 / 16 / 24 )
+	&widget-h $1 ( Interactive band height: cell-h, doubled at compact )
+	&inter $1 ( Grid rows per interactive band: 2 at compact, else 1 )
+
+( the theme module's state registers: theme/polar, theme/user-pol,
+  theme/user — declared by the consumer, see lib/theme.tal )
+
+|0000
+	( logbook state )
+@frame $1
+@spool-live $1 ( 1 when spool/ctl exists: the spooler is present )
+@poll-slow $1 ( 1/sec receipt poll divider )
+@log-count $1
+@log-sel $1
+@log-items-ptr $2
+@snarf-src $2
+@snarf-len $2
+@scan-n $2
+@job-len $2
+@job-seq $2
+@toast-i $1
+@digit-ct $1
+@carry-i $1
+@seq-buf $9 ( 8 digits + NUL: the filename builder walks to the NUL )
+@vp-w $2
+@vp-h $2
+@cp-dst $2
+@cp-src $2
+@cp-tmp $1
+@fmt-quo $2
+@fmt-rem $2
+@fmt-plen $1
+@fmt-i $1
+@fmt-digit $1
+@log-rec $4
+@job-ptr $2
+( the compose field for the ui toolkit: 1-byte cap, 1-byte len, bytes )
+
+
+( the theme module's state registers: theme/polar, theme/user-pol,
+  theme/user — declared by the consumer, see lib/theme.tal )
+@theme &polar $1 &user-pol $1 &user $6
+
+|0100 ( -> )
+	;meta #06 DEO2
+
+	theme/load
+
+	;on-frame .Screen/vector DEO2
+	;on-key .Controller/vector DEO2
+	;on-ptr .Mouse/vector DEO2
+
+	( spool discovery: spool/ctl exists = the host runs a spooler;
+	  absent = standalone, app.md 7.5 capability ladder )
+	#00 .spool-live STZ
+	;path-ctl .File/name DEO2
+	#0002 .File/length DEO2
+	;buf-dir .File/read DEO2
+	.File/success DEI2 #0000 EQU2 ?&ctl-absent
+		#01 .spool-live STZ
+	&ctl-absent
+
+	load-log
+	;notes-form ;title-notes #0000 ui/init
+	.Screen/width DEI2 .Screen/height DEI2 menubar/resize
+	menubar/init
+	;cat-main menubar/set-cat
+	;w-new ui/focus
+	#03 ui/mark-dirty
+	( seed the compose buffer: cap, len=0, NUL )
+	#3e ;buf-new STA
+	#00 ;buf-new INC2 STA
+	#00 ;buf-new #0002 ADD2 STA
+	( boot toast: the capability-ladder verdict, once )
+	.spool-live LDZ ?&boot-hosted
+		;msg-standalone ui/toast
+		!&boot-done
+	&boot-hosted
+		;msg-spooler ui/toast
+	&boot-done
+BRK
+
+@on-frame ( -> )
+	( resize watch: hosts change the viewport after the first paint )
+	.Screen/width DEI2 ;vp-w LDA2 NEQ2 ?&resized
+	.Screen/height DEI2 ;vp-h LDA2 NEQ2 ?&resized
+	!&resized-done
+	&resized
+		.Screen/width DEI2 ;vp-w STA2
+		.Screen/height DEI2 ;vp-h STA2
+		#03 ui/mark-dirty
+	&resized-done
+	( the toast countdown needs the tick even when idle )
+	.ui-zp/toast-ttl LDZ #00 NEQ ?&tick-go
+	.ui-zp/dirty LDZ #00 EQU ?&frame-done
+	&tick-go
+	ui/tick
+	.ui-zp/toast-ttl LDZ ?&frame-done
+	.ui-zp/ctx-open LDZ ?&frame-done
+	.Screen/width DEI2 .Screen/height DEI2 menubar/resize
+	.ui-zp/font-scale LDZ menubar/set-scale
+	menubar/draw
+	&frame-done
+	( poll spool/in at the app.md 6 budget: once per second while active )
+	.poll-slow LDZ INC DUP .poll-slow STZ
+	#3c LTH ?&no-poll
+		#00 .poll-slow STZ
+		poll-receipts
+	&no-poll
+BRK
+
+@on-key ( -> )
+	menubar/on-key ?&key-done
+	( Alt+I theme polarity flip before printable handling, app.md 5.2 )
+	.Controller/button DEI #02 EQU .Controller/key DEI #69 EQU AND ?&theme-flip
+	( Enter with the compose field focused commits the draft )
+	.Controller/key DEI #0d EQU .ui-zp/focus* LDZ2 ;w-new EQU2 AND ?&do-add
+	ui/on-key
+	&key-done
+BRK
+	&theme-flip
+		theme/flip
+	BRK
+	&do-add
+		on-add
+	BRK
+
+@on-ptr ( -> )
+	menubar/on-pointer
+	ui/on-ptr
+BRK
+
+( --- verbs --- )
+
+@on-add ( -> )
+	( the draft buffer: cap at +0, len at +1, bytes at +3 )
+	;buf-new INC2 LDA #00 EQU ?&add-empty
+	on-add-run
+JMP2r
+	&add-empty
+		;msg-empty ui/toast
+JMP2r
+
+@on-add-run ( -> )
+	( 1. append `- <text>\n` to notes/log.md )
+	;entry-line ;str-dash cp-str
+	;entry-line ;buf-new #0003 ADD2 cat-str
+	;entry-line ;str-lf cat-str
+	;path-log .File/name DEO2
+	;entry-line str/len .File/length DEO2
+	#01 .File/append DEO
+	;entry-line .File/write DEO2
+	#00 .File/append DEO
+	( 2. queue the spool job — standalone, the file simply waits for
+	  a spooler, app.md 7.5 )
+	queue-entry
+	( 3. rebuild the list, clear the draft, repaint )
+	load-log
+	#00 ;buf-new INC2 STA
+	#00 ;buf-new #0003 ADD2 STA
+	;w-new ui/focus
+	#03 ui/mark-dirty
+	.spool-live LDZ ?&added-hosted
+		;msg-queued ui/toast
+		JMP2r
+	&added-hosted
+		;msg-added ui/toast
+JMP2r
+
+@on-save ( -> )
+	( the toolkit's Ctrl+S hook: commit the draft )
+	on-add-run
+JMP2r
+
+@on-copy ( -> )
+	( the selected log entry to .snarf: the host bridges the file to
+	  the OS clipboard, app.md 4.3 )
+	.log-sel LDZ #00 SWP #0002 MUL2 ;log-items ADD2 LDA2 ;snarf-src STA2
+	#0000 .snarf-len STZ2
+	&copy-loop
+		.snarf-src LDZ2 LDAk #00 EQU ?&copy-done
+		.snarf-src LDZ2 LDAk ;buf-snarf .snarf-len LDZ2 ADD2 STA
+		.snarf-len LDZ2 INC2 ;snarf-len STA2
+		.snarf-src LDZ2 INC2 ;snarf-src STA2
+		.snarf-len LDZ2 #0078 GTH2 ?&copy-done
+		!&copy-loop
+	&copy-done
+	POP2
+	;path-snarf .File/name DEO2
+	.snarf-len LDZ2 .File/length DEO2
+	;buf-snarf .File/write DEO2
+	;msg-snarfed ui/toast
+JMP2r
+
+( --- log loading --- )
+
+@load-log ( -> )
+	#00 .log-count STZ
+	#0000 ;log-items STA2
+	;log-items ;log-items-ptr STA2
+	( read notes/log.md into buf-fs; absent = an empty log )
+	;path-log .File/name DEO2
+	#00fe .File/length DEO2
+	;buf-fs .File/read DEO2
+	.File/success DEI2 #0000 EQU2 ?&ll-rec
+	( walk lines; each becomes an item pointer into buf-fs, capped at 32 )
+	;buf-fs
+	&ll-loop
+		LDAk #00 EQU ?&ll-finish
+		.log-count LDZ #20 LTH ?&ll-store
+		!&ll-finish
+		&ll-store
+		DUP2 .log-items-ptr LDZ2 STA2
+		.log-items-ptr LDZ2 INC2 ;log-items-ptr STA2
+		.log-count LDZ INC .log-count STZ
+		&ll-adv
+			LDAk #0a EQU ?&ll-cut
+			LDAk #00 EQU ?&ll-finish
+			INC2 !&ll-adv
+		&ll-cut
+		( terminate the line in place: LF -> NUL, then advance )
+		#00 OVR2 STA
+		INC2
+		!&ll-loop
+	&ll-finish
+		POP2 ( the buf-fs pointer has served )
+	&ll-rec
+	( install the list record: [count sel items* flags*] )
+	.log-count LDZ .log-rec STZ
+	#00 .log-rec INC STZ
+	;log-items ;log-rec #0002 ADD2 STA2
+	;log-flags ;log-rec #0004 ADD2 STA2
+JMP2r
+
+( --- form --- )
+
+@notes-form
+	@w-log 07 01 01 38 =log-rec 0000 0000 0000
+	@w-new 02 0c 01 2e =buf-new 0000 =k-new 0000
+	00
+
+@k-new ( key -> ) ( the compose field: no live validation hook needed )
+	POP
+JMP2r
+
+@buf-new $40 ( the compose field: cap, len, bytes — the ui toolkit edits it in place )
+@buf-fs $fe ( the log file lives here; list item pointers point into it )
+@buf-dir $fe ( directory scans )
+@buf-receipt $80
+@entry-line $44
+@path-work $20
+@path-out-ent $20
+@path-in-ent $20
+@job-buf $80
+@toast-id $9
+@log-items $40
+@log-flags $20
+@buf-snarf $7a
+
+( --- strings --- )
+
+@title-notes "Notes 00
+@msg-added "[ 20 "ADDED 20 "] 00
+@msg-queued "[ 20 "QUEUED: 20 "NO 20 "SPOOLER 20 "] 00
+@msg-standalone "[ 20 "STANDALONE 20 "] 00
+@msg-spooler "[ 20 "SPOOLER 20 "] 00
+@msg-empty "[ 20 "EMPTY 20 "] 00
+@msg-snarfed "[ 20 "SNARFED 20 "] 00
+@msg-synced $20 ( rebuilt per receipt: "[ SYNCED <id> ]" )
+
+@path-ctl "spool/ctl 00
+@path-log "notes/log.md 00
+@path-snarf ".snarf 00
+@str-dash "- 20 00
+
+
+@manifest/dat
+@cat-main _{ =dict/main
+	02 "a =on-add-run =dict/add
+	02 "c =on-copy =dict/copy
+	}
+( ) 00
+
+@dict/main "Main 00
+	&add "Add 00
+	&copy "Copy 00
+
+@meta
+	00 ( version )
+	( one NUL-terminated block, newline-separated lines )
+	"Notes 0a
+	"bergie 0a
+	"2026-12-03 0a
+	"Plain-text 20 "logbook 20 "with 20 "spool 20 "sync 00
+	05 ( fields )
+	56 0050 ( Varvara 80K )
+	57 0064 ( Volvelle platform 100K )
+	58 0080 ( utility bundle degree, 128K )
+	83 =appicon ( 24x24 2-tone icon )
+	a0 =manifest/dat ( manifest table )
+
+@appicon
+~../../lib/ui/all.tal
+~../../lib/theme.tal
+~../../lib/manifest.tal
+~../../lib/menubar.tal
+~lib/spool.tal
+~appicon.tal

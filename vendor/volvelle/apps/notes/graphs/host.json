@@ -1,0 +1,244 @@
+{
+  "properties": {
+    "name": "notes-host",
+    "description": "Notes logbook sync: drains spool/out/notes entries, stores them, answers receipts in spool/in/notes, and announces the node's presence"
+  },
+  "nodes": [
+    {
+      "id": "tick",
+      "component": "clock/Tick",
+      "metadata": {
+        "label": "poll timer"
+      }
+    },
+    {
+      "id": "watch",
+      "component": "mailbox/Watch",
+      "metadata": {
+        "label": "drain spool/out/notes"
+      }
+    },
+    {
+      "id": "getText",
+      "component": "msg/GetStr",
+      "metadata": {
+        "label": "entry text"
+      }
+    },
+    {
+      "id": "getSeq",
+      "component": "msg/GetStr",
+      "metadata": {
+        "label": "entry seq"
+      }
+    },
+    {
+      "id": "save",
+      "component": "storage/WriteKV",
+      "metadata": {
+        "label": "store the entry"
+      }
+    },
+    {
+      "id": "reply",
+      "component": "msg/SetField",
+      "metadata": {
+        "label": "receipt record"
+      }
+    },
+    {
+      "id": "publish",
+      "component": "mailbox/Publish",
+      "metadata": {
+        "label": "answer spool/in/notes"
+      }
+    },
+    {
+      "id": "once",
+      "component": "flow/Once",
+      "metadata": {
+        "label": "first tick"
+      }
+    },
+    {
+      "id": "announce",
+      "component": "rns/Announce",
+      "metadata": {
+        "label": "announce presence"
+      }
+    }
+  ],
+  "edges": [
+    {
+      "source": {
+        "id": "tick",
+        "port": "tick"
+      },
+      "target": {
+        "id": "watch",
+        "port": "poll"
+      }
+    },
+    {
+      "source": {
+        "id": "tick",
+        "port": "tick"
+      },
+      "target": {
+        "id": "once",
+        "port": "in"
+      }
+    },
+    {
+      "source": {
+        "id": "once",
+        "port": "out"
+      },
+      "target": {
+        "id": "announce",
+        "port": "trigger"
+      }
+    },
+    {
+      "source": {
+        "id": "watch",
+        "port": "record"
+      },
+      "target": {
+        "id": "getText",
+        "port": "record"
+      }
+    },
+    {
+      "source": {
+        "id": "watch",
+        "port": "record"
+      },
+      "target": {
+        "id": "getSeq",
+        "port": "record"
+      }
+    },
+    {
+      "source": {
+        "id": "getSeq",
+        "port": "value"
+      },
+      "target": {
+        "id": "save",
+        "port": "key"
+      }
+    },
+    {
+      "source": {
+        "id": "getText",
+        "port": "value"
+      },
+      "target": {
+        "id": "save",
+        "port": "value"
+      }
+    },
+    {
+      "source": {
+        "id": "getSeq",
+        "port": "value"
+      },
+      "target": {
+        "id": "reply",
+        "port": "value"
+      }
+    },
+    {
+      "source": {
+        "id": "reply",
+        "port": "record"
+      },
+      "target": {
+        "id": "publish",
+        "port": "record"
+      }
+    }
+  ],
+  "inits": [
+    {
+      "data": 1000,
+      "target": {
+        "id": "tick",
+        "port": "intervalMs"
+      }
+    },
+    {
+      "data": true,
+      "target": {
+        "id": "tick",
+        "port": "enable"
+      }
+    },
+    {
+      "data": "notes",
+      "target": {
+        "id": "watch",
+        "port": "port"
+      }
+    },
+    {
+      "data": "notes/entry",
+      "target": {
+        "id": "watch",
+        "port": "schema"
+      }
+    },
+    {
+      "data": "text",
+      "target": {
+        "id": "getText",
+        "port": "key"
+      }
+    },
+    {
+      "data": "seq",
+      "target": {
+        "id": "getSeq",
+        "port": "key"
+      }
+    },
+    {
+      "data": "log",
+      "target": {
+        "id": "save",
+        "port": "ns"
+      }
+    },
+    {
+      "data": "id",
+      "target": {
+        "id": "reply",
+        "port": "key"
+      }
+    },
+    {
+      "data": "notes",
+      "target": {
+        "id": "publish",
+        "port": "port"
+      }
+    },
+    {
+      "data": "notes/receipt",
+      "target": {
+        "id": "publish",
+        "port": "schema"
+      }
+    },
+    {
+      "data": {
+        "action": "ack"
+      },
+      "target": {
+        "id": "reply",
+        "port": "record"
+      }
+    }
+  ]
+}

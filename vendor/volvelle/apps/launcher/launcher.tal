@@ -1,0 +1,991 @@
+( SPDX-License-Identifier: EUPL-1.2 )
+( Volvelle launcher: the Niagara-style app waterfall. )
+( Type-to-filter, keyboard-first, tap/touch friendly. )
+( )
+( Architecture: the toolkit owns the paper, the hint bar and chrome )
+( gestures; the launcher owns every pixel layer — the filter band, the )
+( context suggestion row, the waterfall list (24px pitch, 24x24 icon )
+( column beside the name per hig §8, reserved badge column) and, on )
+( Large viewports (800x600 and up, hig §6.2), the master-detail pane: )
+( the list left, the selected app's card right. All geometry is )
+( recomputed from the read-back viewport every frame — no hardcoded )
+( pixels. The toolkit's list widget is deliberately unused: its cell )
+( grid cannot carry icons. )
+( )
+( Host contract [web platform]: the shell writes `apps.txt` (one app id )
+( per line), `apps.meta` (id TAB display name TAB v|w TAB description) )
+( and `icons.chr` (16 stride-aligned 24x24 2bpp slots in apps.txt order, )
+( zero-padded = none) into this ROM's working directory; pressing Enter )
+( writes the selected id to `launch`; Esc exits via System/state. Apps )
+( without the Volvelle platform degree show the warning badge: they )
+( run, but are not optimal on this platform. )
+( M1 deviations from docs/launcher.md: the web sandbox cannot read )
+( sibling app ROMs, so metadata is read host-side into apps.meta; the )
+( Netpbm widget.pbm row, the alphabet wave rail and sys/ctl exec are )
+( deferred to the system-tree host. The context suggestion row )
+( launcher.md 4.2 IS implemented: when the host materializes )
+( sys/context/focus in this working directory, the top-ranked installed )
+( app renders as one hint row above the list — Up reaches it from the )
+( list top, Enter launches it, Esc dismisses it for the session; the )
+( row re-reads every 180 idle frames and repaints only on a change. )
+
+|00 @System &vector $2 &expansion $2 &wst $1 &rst $1 &meta $2 &r $2 &g $2 &b $2 &debug $1 &state $1
+|20 @Screen &vector $2 &width $2 &height $2 &auto $1 &pad $1 &x $2 &y $2 &addr $2 &pixel $1 &sprite $1
+|80 @Controller &vector $2 &button $1 &key $1
+|90 @Mouse &vector $2 &x $2 &y $2 &state $1 &pad $3 &scrollx $2 &scrolly $2
+|a0 @File &vector $2 &success $2 &stat $2 &delete $1 &append $1 &name $2 &length $2 &read $2 &write $2
+|0050 @ui-zp
+	&form* $2 ( Active widget descriptor table pointer )
+	&focus* $2 ( Currently focused 12-byte widget descriptor )
+	&title* $2 ( Top bar title string )
+	&hints* $2 ( Bottom bar hint string )
+	&toast* $2 ( Transient toast message pointer, 0 = none )
+	&toast-ttl $1 ( Remaining frames for toast )
+	&dirty $1 ( Bit 0: full/chrome redraw, Bit 1: focus/widget redraw )
+	&scroll-y $2 ( Vertical scroll offset in pixels )
+	&off-x $2 ( Viewport horizontal centering offset )
+	&off-y $2 ( Viewport vertical centering offset )
+	&ptr-down $1 ( Pointer active flag )
+	&ptr-hold $1 ( Frames held without exceeding slop )
+	&ptr-drag $1 ( 1 = gesture locked to vertical scroll )
+	&down-x* $2 ( Pointer down X )
+	&down-y* $2 ( Pointer down Y )
+	&last-y* $2 ( Previous frame Y for scroll delta )
+	&ctx-open $1 ( 1 = bottom contextual action bar active )
+	&font-scale $1 ( Active font zoom step: 0 compact 8x8, 1 standard 8x16, 2 large 16x24 )
+	&cell-w $1 ( Active cell width in px: 8 / 8 / 16 )
+	&cell-h $1 ( Active cell height in px: 8 / 16 / 24 )
+	&widget-h $1 ( Interactive band height: cell-h, doubled at compact )
+	&inter $1 ( Grid rows per interactive band: 2 at compact, else 1 )
+
+( the theme module's state registers: theme/polar, theme/user-pol,
+  theme/user — declared by the consumer, see lib/theme.tal )
+
+|0000
+	$3 ( the app count is pinned at 0x0003 for the host smoke test )
+@count $1
+@sug-flag $1 ( 1 = a context suggestion row is showing )
+@sug-sel $1 ( 1 = the suggestion row holds the keyboard focus )
+( lib/context.tal's zero-page fields, dot-form — see lib/context.tal )
+@ctx-cap $2
+@ctx-buf $2
+@ctx-len $2
+@ctx-n $2
+@ctx-i $2
+@ctx-src $2
+@ctx-dst $2
+@ctx-end $2
+@ctx-b $1
+
+( ROM-owned waterfall state: pixel geometry, recomputed every frame )
+( by layout — docs/launcher.md §4.3, hig §6.2 )
+@tier $1 ( 1 = Large master-detail: viewport 800x600 or larger )
+@vp-w $2 ( last seen viewport width, for pane read-back comparison )
+@vp-h $2 ( last seen viewport height )
+@list-x $2 ( waterfall's left edge )
+@list-w $2 ( waterfall pane width )
+@sug-y $2 ( suggestion band top )
+@list-y0 $2 ( first list row's top )
+@list-cap $1 ( visible rows down to the hint bar )
+@list-win $1 ( first visible item index )
+@name-cols $1 ( name glyphs that fit beside the badge column )
+@sug-cols $1 ( suggestion glyphs that fit the band )
+@vx $2 ( Large: the pane hairline's x )
+@card-x $2 ( Large: the detail card's content x )
+@card-w $2 ( Large: the detail card's content width )
+@ld-i $1
+@ld-x $2
+@ld-y $2
+@fr-n $2 ( frame counter: the idle suggestion re-read )
+@rom-dirty $1 ( ROM layer dirty: 1 all, 2 rows, 4 suggestion )
+@ptr-band $1 ( the band the press started in: 0 none 1 sug 2 list 3 filter )
+@op-b $1
+@sel-row $1
+@ic-i $1
+@di-r $1
+
+
+( the theme module's state registers: theme/polar, theme/user-pol,
+  theme/user — declared by the consumer, see lib/theme.tal )
+@theme &polar $1 &user-pol $1 &user $6
+
+|0100 ( -> )
+	;meta #06 DEO2
+
+@on-reset ( -> )
+	( request 320x240, then trust what we read back )
+	#0140 .Screen/width DEO2
+	#00f0 .Screen/height DEO2
+	( theme: the user's .theme wins; HIG day/night built-ins otherwise )
+	theme/load
+	( the frame vector stays registered; the steady state draws nothing )
+	;on-frame .Screen/vector DEO2
+	;on-key .Controller/vector DEO2
+	;on-ptr .Mouse/vector DEO2
+	load-apps
+	load-icons
+	apps-rebuild
+	sug-load
+	layout
+	( no title bar: the top strip is status.rom's in the dual-vm host;
+	  the form is empty — the waterfall is launcher-owned, the toolkit
+	  keeps only paper/chrome/hint-bar duty )
+	;launcher-form #0000 ;hints-str ui/init
+	( the boot frame must stamp every layer once )
+	#03 ui/mark-dirty
+BRK
+
+@on-frame ( -> )
+	( idle re-read first: a flag flip must be seen by this frame's
+	  layout — otherwise the draws stamp the stale geometry and the
+	  consumed dirty bits freeze it; the mark it raises is caught by
+	  the snapshot below )
+	;fr-n LDA2 INC2 DUP2 ;fr-n STA2
+	#00b4 LTH2 ?&fr-tick
+	#0000 ;fr-n STA2
+	sug-refresh
+	&fr-tick
+	layout
+	( snapshot the dirty bits before ui/tick clears them )
+	.ui-zp/dirty LDZ ;snap STA
+	ui/tick
+	( the toolkit repainted the paper whenever it saw dirty bits; the
+	  ROM's pixel layers stamp on top of that pass, so they repaint
+	  whenever the paper did, or when a layer changed on its own )
+	;snap LDA #00 EQU ?&fr-check-rom
+	!&fr-full
+	&fr-check-rom
+		;rom-dirty LDA #00 EQU ?&fr-done
+		;rom-dirty LDA #01 AND ?&fr-full
+		( rows-only: the waterfall and the Large detail card move
+		  together — both describe the selection )
+		;rom-dirty LDA #02 AND ?&fr-rows
+		;rom-dirty LDA #04 AND ?&fr-sug
+	!&fr-done
+	&fr-rows
+		list-draw
+		detail-draw
+	!&fr-done
+	&fr-sug
+		sug-draw
+	!&fr-done
+	&fr-full
+		filter-draw
+		sug-draw
+		list-draw
+		detail-draw
+	&fr-done
+	#00 ;rom-dirty STA
+BRK
+@snap $1
+
+( --- Layout: viewport-driven waterfall geometry --- )
+
+@layout ( -> )
+	.Screen/width DEI2
+	DUP2 ;vp-w LDA2 EQU2 ?&lay-w-same
+	( the viewport moved: the paper and every ROM layer restamp )
+	#03 ui/mark-dirty
+	&lay-w-same
+	;vp-w STA2
+	.Screen/height DEI2
+	DUP2 ;vp-h LDA2 EQU2 ?&lay-h-same
+	#03 ui/mark-dirty
+	&lay-h-same
+	;vp-h STA2
+	( tier: Large master-detail at 800x600 and up — hig §6.2 )
+	.Screen/width DEI2 #0320 LTH2 ?&lay-compact
+	.Screen/height DEI2 #0258 LTH2 ?&lay-compact
+	#01 ;tier STA
+	!&lay-tier
+	&lay-compact
+	#00 ;tier STA
+	&lay-tier
+	.ui-zp/off-x LDZ2 #0008 ADD2 ;list-x STA2
+	( the pane width: Large = a third of the viewport capped at 48
+	  cells, so the detail card keeps most of a wide screen; compact =
+	  the full pane minus margins )
+	;tier LDA ?&lay-large
+	.Screen/width DEI2 #0010 SUB2 ;list-w STA2
+	!&lay-w
+	&lay-large
+	.Screen/width DEI2 #0003 DIV2
+	DUP2 #0180 GTH2 ?&lay-lw-cap
+	;list-w STA2
+	!&lay-w
+	&lay-lw-cap
+	POP2
+	#0180 ;list-w STA2
+	&lay-w
+	( band stack: the 16px filter row, the 24px suggestion row when
+	  showing, then the waterfall; the hint bar owns the bottom 16px )
+	#0010 ;sug-y STA2
+	;sug-flag LDA ?&lay-sug-on
+	#0010 ;list-y0 STA2
+	!&lay-list
+	&lay-sug-on
+	#0028 ;list-y0 STA2
+	&lay-list
+	( list capacity: 24px rows down to the hint bar, computed after the )
+	( band stack so the suggestion row's height is already in )
+
+	;list-w LDA2 #0032 SUB2 #0008 DIV2 NIP ;name-cols STA
+	;list-w LDA2 #0010 SUB2 #0008 DIV2 NIP ;sug-cols STA
+	( list capacity: 24px rows down to the hint bar )
+	.Screen/height DEI2 #0010 SUB2 ;list-y0 LDA2 SUB2
+	#0018 DIV2 NIP ;list-cap STA
+	( Large: the hairline and the detail card's box )
+	;tier LDA ?&lay-card
+	#0000 ;vx STA2
+	list-win-clamp
+	JMP2r
+	&lay-card
+	;list-x LDA2 ;list-w LDA2 ADD2 #0004 ADD2 ;vx STA2
+	;vx LDA2 #000c ADD2 ;card-x STA2
+	.Screen/width DEI2 ;card-x LDA2 SUB2 #0008 SUB2 ;card-w STA2
+	.Screen/height DEI2 #0010 SUB2 ;list-y0 LDA2 SUB2 ;card-h STA2
+	;card-w LDA2 #0010 SUB2 #0008 DIV2 NIP ;card-cols STA
+	( clamp the window to the fresh capacity )
+	list-win-clamp
+JMP2r
+
+( window bookkeeping: keep the selection inside [win, win+cap) )
+@list-win-clamp ( -> )
+	( fewer items than the cap: the window sits at the top )
+	;list-count LDA ;list-cap LDA GTH ?&lwc-else
+	#00 ;list-win STA
+	JMP2r
+	&lwc-else
+	;list-sel LDA ;list-win LDA LTH ?&lwt-above
+	;list-sel LDA ;list-win LDA SUB ;list-cap LDA LTH ?&lwt-done
+	( below the window bottom: slide up so the selection sits last )
+	;list-sel LDA ;list-cap LDA SUB INC ;list-win STA
+	!&lwt-clip
+	&lwt-above
+	;list-sel LDA ;list-win STA
+	&lwt-clip
+	( count >= cap: the window bottom clamps at the item count )
+	;list-count LDA ;list-cap LDA SUB ;list-win LDA GTH ?&lwc-clamp
+	JMP2r
+	&lwc-clamp
+	;list-count LDA ;list-cap LDA SUB ;list-win STA
+	&lwt-done
+JMP2r
+
+@list-step-up ( -> )
+	;list-count LDA #00 EQU ?&lst-done
+	;list-sel LDA #00 EQU ?&lst-done
+	;list-sel LDA #01 SUB ;list-sel STA
+	list-win-track
+	#04 ui/mark-dirty
+	&lst-done
+JMP2r
+
+@list-step-down ( -> )
+	;list-count LDA #00 EQU ?&lsd-done
+	;list-sel LDA ;list-count LDA #01 SUB GTH ?&lsd-done
+	;list-sel LDA INC ;list-sel STA
+	list-win-track
+	#04 ui/mark-dirty
+	&lsd-done
+JMP2r
+
+@list-win-track ( -> )
+	( keep the selection inside the visible window: lists paginate,
+	  the window jumps by rows — app.md §4.4 )
+	;list-sel LDA ;list-win LDA LTH ?&lwt-above
+	;list-sel LDA ;list-win LDA SUB ;list-cap LDA LTH ?&lwt-done
+	( below the window bottom: slide up so the selection sits last )
+	;list-sel LDA ;list-cap LDA SUB INC ;list-win STA
+	!&lwt-clip
+	&lwt-above
+	;list-sel LDA ;list-win STA
+	&lwt-clip
+	( count >= cap: the window bottom clamps at the item count;
+	  count < cap: the window sits at the top )
+	;list-count LDA ;list-cap LDA GTH ?&lwt-clamp
+	#00 ;list-win STA
+	JMP2r
+	&lwt-clamp
+	;list-count LDA ;list-cap LDA SUB ;list-win LDA GTH ?&lwt-top
+	JMP2r
+	&lwt-top
+	;list-count LDA ;list-cap LDA SUB ;list-win STA
+	&lwt-done
+JMP2r
+
+( --- Waterfall drawing --- )
+
+@filter-draw ( -> )
+	( the type-to-filter band: the prompt in accent ink when empty,
+	  the characters plus the cursor once typing starts )
+	;buf-filter INC2 LDA ?&fd-text
+	.ui-zp/off-x LDZ2 #0008 ADD2 .ui-zp/off-y LDZ2 #0002 ADD2
+	;str-prompt #0014 #02 px/text-prop
+	JMP2r
+	&fd-text
+	;buf-filter INC2 LDA ;fd-len STA
+	;buf-filter INC2 INC2
+	.ui-zp/off-x LDZ2 #0008 ADD2
+	.ui-zp/off-y LDZ2
+	;fd-len LDA
+	#01
+	px/text-prop
+	( the cursor: a 2px bar right after the last character )
+	;fd-len LDA #00 SWP #0008 MUL2
+	.ui-zp/off-x LDZ2 #0008 ADD2 ADD2
+	.ui-zp/off-y LDZ2 #000c ADD2
+	#0002 #0002 #01 draw/fill-px
+JMP2r
+@fd-len $1
+
+@sug-draw ( -> )
+	;sug-flag LDA ?&sd-go
+	JMP2r
+	&sd-go
+	;sug-sel LDA ?&sd-focus
+		( plain hint: clear the band, ink text )
+		;list-x LDA2 ;sug-y LDA2 ;list-w LDA2 #0018 #00 px/fill-band
+		;sug-line ;list-x LDA2 #0008 ADD2 ;sug-y LDA2 #0004 ADD2 ;sug-cols LDA #01 px/text-prop
+		JMP2r
+	&sd-focus
+		( keyboard focus: rounded ink pill, paper text — hig §2.5 )
+		;list-x LDA2 ;sug-y LDA2 ;list-w LDA2 #0018 #01 draw/round-px
+		;sug-line ;list-x LDA2 #0008 ADD2 ;sug-y LDA2 #0004 ADD2 ;sug-cols LDA #00 px/text-prop
+JMP2r
+
+@list-draw ( -> )
+	;list-count LDA #00 EQU ?&ld-empty
+	#00 ;ld-i STA
+	&ld-loop
+		;ld-i LDA #00 SWP ;list-count LDA #00 SWP LTH2 ?&ld-go
+		JMP2r
+		&ld-go
+		( the window: rows outside [win, win+cap) are not painted —
+		  their pixel bands belong to other rows' clears )
+		;ld-i LDA ;list-win LDA SUB #00 SWP ;list-cap LDA #00 SWP LTH2 ?&ld-vis
+		JMP2r
+		&ld-vis
+		list-row
+		;ld-i LDA INC ;ld-i STA
+		!&ld-loop
+	&ld-empty
+	( filter matched nothing: say so in the accent ink )
+	;list-x LDA2 ;list-y0 LDA2 #0004 ADD2
+	;str-empty #0014 #02 px/text-prop
+JMP2r
+
+@list-row ( -> )
+	( the row's pixel origin: (i - win) * 24 below the list top )
+	;ld-i LDA ;list-win LDA SUB #00 SWP #0018 MUL2
+	.ui-zp/off-y LDZ2 ADD2 ;list-y0 LDA2 ADD2 ;ld-y STA2
+	;list-x LDA2 ;ld-x STA2
+	;ld-i LDA ;list-sel LDA EQU ;lr-sel STA
+	( the row's band: a rounded ink pill when selected, a paper clear
+	  otherwise — the clear keeps rows-only redraws from smearing an
+	  old pill; the toolkit's same discipline )
+	;lr-sel LDA ?&lr-pill
+	;ld-x LDA2 ;ld-y LDA2 ;list-w LDA2 #0018 #00 px/fill-band
+	!&lr-band
+	&lr-pill
+	;ld-x LDA2 ;ld-y LDA2 ;list-w LDA2 #0018 #01 draw/round-px
+	&lr-band
+	( the icon column: 24x24 2bpp slot, blank when the slot is empty )
+	;ld-i LDA icon-for-item
+	DUP2 #0000 EQU2 ?&lr-no-icn
+	;ld-x LDA2 #0004 ADD2
+	;ld-y LDA2
+	( on the ink pill the icon's primary ink vanishes: the selected
+	  blend maps the sprite's colors one step toward the accent )
+	;lr-sel LDA #05 ADD
+	draw-icon
+	!&lr-icn-done
+	&lr-no-icn
+	POP2
+	&lr-icn-done
+	( the name: prop glyphs beside the icon column )
+	;list-items LDA2 ;ld-i LDA str/nth
+	;ld-x LDA2 #0022 ADD2
+	;ld-y LDA2 #0004 ADD2
+	;name-cols LDA
+	( plain rows carry primary ink; the ink pill carries paper )
+	;lr-sel LDA #01 EOR
+	px/text-prop
+	( reserved badge column: the warning glyph at the right edge )
+	;list-flags LDA2 ;ld-i LDA #00 SWP ADD2 LDA #00 EQU ?&lr-badge-done
+	;ld-x LDA2 ;list-w LDA2 ADD2 #000c SUB2 .Screen/x DEO2
+	;ld-y LDA2 #0008 ADD2 .Screen/y DEO2
+	;ui-warn-icn .Screen/addr DEO2
+	( the badge inverts with the row, as the toolkit's t-list does )
+	;lr-sel LDA #03 EOR .Screen/sprite DEO
+	&lr-badge-done
+JMP2r
+@lr-sel $1
+
+( --- Large: the master-detail pane — hig §6.2 --- )
+
+@detail-draw ( -> )
+	;tier LDA ?&dd-go
+	JMP2r
+	&dd-go
+	( the card region clears on every pass: the previous app's
+	  name, marker and description must not render through )
+	;card-x LDA2 ;list-y0 LDA2 ;card-w LDA2 ;card-h LDA2 #00 px/fill-band
+	;list-count LDA #00 EQU ?&dd-done
+	( the pane hairline: the master/detail boundary, filter bottom to
+	  the hint bar — color 2, as the toolkit's fixed separators )
+	;vx LDA2 #0010 ;card-h LDA2 #0002 draw/vline
+	( the selected app's card: icon, name, made-for marker, description )
+	;list-sel LDA icon-for-item
+	DUP2 #0000 EQU2 ?&dd-no-icn
+	;card-x LDA2 ;list-y0 LDA2 #0008 ADD2 #05 draw-icon
+	!&dd-icn-done
+	&dd-no-icn
+	POP2
+	&dd-icn-done
+	( the name in primary ink )
+	;list-items LDA2 ;list-sel LDA str/nth
+	;card-x LDA2 ;list-y0 LDA2 #0028 ADD2
+	;card-cols LDA #01 px/text-prop
+	( the made-for marker: the platform degree is the promise )
+	;list-flags LDA2 ;list-sel LDA #00 SWP ADD2 LDA ?&dd-unmade
+	;str-made ;card-x LDA2 ;list-y0 LDA2 #0048 ADD2 ;card-cols LDA #01 px/text-prop
+	JMP2r
+	&dd-unmade
+	;str-unmade ;card-x LDA2 ;list-y0 LDA2 #0048 ADD2 ;card-cols LDA #02 px/text-prop
+	&dd-desc
+	( the metadata description, clipped to the card width )
+	;list-sel LDA #00 SWP apps-entry-desc
+	DUP2 #0000 EQU2 ?&dd-none
+	;card-x LDA2 ;list-y0 LDA2 #0060 ADD2
+	;card-cols LDA #01 px/text-prop
+	POP2
+	JMP2r
+	&dd-none
+	POP2
+	&dd-done
+JMP2r
+@card-h $2
+@card-cols $1
+
+( the 24x24 2bpp icon: nine 8x8 tiles row-major, three sprite DEOs )
+@draw-icon ( ptr* x* y* blend -- )
+	;&di-blend STA
+	;&di-y STA2
+	;&di-x STA2
+	;&di-ptr STA2
+	#00 ;&di-r STA
+	&di-row
+		;&di-r LDA #03 LTH ?&di-go
+		JMP2r
+		&di-go
+		( the slot's row base: three 16-byte tiles down )
+		;&di-ptr LDA2 ;&di-r LDA #00 SWP #0030 MUL2 ADD2 .Screen/addr DEO2
+		;&di-x LDA2 .Screen/x DEO2
+		;&di-y LDA2 ;&di-r LDA #00 SWP #0008 MUL2 ADD2 .Screen/y DEO2
+		( auto 26: three sprites, address and x walk right )
+		#26 .Screen/auto DEO
+		;&di-blend LDA .Screen/sprite DEO
+		;&di-r LDA INC ;&di-r STA
+		!&di-row
+&di-ptr $2 &di-x $2 &di-y $2 &di-blend $1 &di-r $1
+
+( icons.chr: 16 stride-aligned 24x24 2bpp slots in apps.txt order,
+  written by the host at install time; zero-padded = no icon )
+@str-icons "icons.chr 00
+@icon-buf $900
+
+@load-icons ( -> )
+	;str-icons .File/name DEO2
+	#0900 .File/length DEO2
+	;icon-buf .File/read DEO2
+JMP2r
+
+@icon-for-item ( i -- ptr* ) ( 0 = the slot is blank )
+	( the slot belongs to the entry, not the filtered item; the item
+	  index arrives as a byte and the lookup needs shorts throughout )
+	#00 SWP
+	;item-idx ADD2 LDA
+	#00 SWP
+	#0090 MUL2 ;icon-buf ADD2
+	STH2
+	#00 ;ic-i STA
+	&ic-loop
+		;ic-i LDA #90 LTH ?&ic-go
+		( every byte zero: no icon for this app )
+		POP2r #0000
+		JMP2r
+		&ic-go
+		STH2kr ;ic-i LDA #00 SWP ADD2 LDA ?&ic-hit
+		;ic-i LDA INC ;ic-i STA
+		!&ic-loop
+	&ic-hit
+	POP2r
+JMP2r
+
+( --- Pointer --- )
+
+@band-of ( -- 0 none / 1 suggestion / 2 list / 3 filter )
+	.Mouse/y DEI2 ;by STA2
+	( the hint bar and the separator below it are chrome: no band )
+	;by LDA2 .Screen/height DEI2 #0010 SUB2 GTH2 ?&bo-done
+	( the filter row: the top 16px )
+	;by LDA2 .ui-zp/off-y LDZ2 #0010 ADD2 LTH2 ?&bo-filter
+	( the suggestion band when showing: up to the list top )
+	;by LDA2 ;list-y0 LDA2 LTH2 ?&bo-sug
+	#02
+	JMP2r
+	&bo-filter
+	#03
+	&bo-done
+JMP2r
+	&bo-sug
+	#01
+JMP2r
+@by $2
+
+@on-ptr ( -> )
+	( the toolkit's bookkeeping runs first on both edges: it records
+	  down-x/y for drags and clears ptr-down on release — the ROM's
+	  tap semantics hang off the band snapshot below )
+	.Mouse/state DEI ?&op-down
+	( release: a press that started in a ROM band acts here )
+	;ptr-band LDA #00 EQU ?&op-rel
+	band-of ;op-b STA
+	;ptr-band LDA ;op-b LDA EQU ?&op-act
+	#00 ;ptr-band STA
+	!ui/on-ptr
+BRK
+	&op-rel
+	ui/on-ptr
+BRK
+	&op-act
+	#00 ;ptr-band STA
+	;op-b LDA #01 EQU ?&op-sug
+	;op-b LDA #02 EQU ?&op-list
+	( the filter band: the field is always focused; nothing to do )
+	!ui/on-ptr
+BRK
+	&op-sug
+	( the press and the release sat in the same band: the row launches )
+	sug-launch
+	ui/on-ptr
+BRK
+	&op-list
+	( tap-select, tap-again-launch: Niagara's row vocabulary )
+	.Mouse/y DEI2 ;list-y0 LDA2 SUB2 #0018 DIV2
+	;list-win LDA ADD ;sel-row STA
+	( the release below the last row is not a row )
+	;sel-row LDA ;list-count LDA GTH ?&op-list-end
+	;sel-row LDA ;list-sel LDA EQU ?&op-launch
+	;sel-row LDA ;list-sel STA
+	list-win-track
+	#04 ui/mark-dirty
+	BRK
+	&op-launch
+	on-launch
+BRK
+	&op-list-end
+BRK
+	&op-down
+	( record the band under the pointer at press time, once: a drag
+	  never re-locks the band, so a drag ending over the row never
+	  launches )
+	;ptr-band LDA ?&op-down-done
+	band-of ;ptr-band STA
+	&op-down-done
+	ui/on-ptr
+BRK
+
+@on-plumb ( -> )
+	( Button B: plumb the selected app id to the host plumb endpoint )
+	;list-count LDA #00 EQU ?&op-done
+	;item-idx ;list-sel LDA #00 SWP ADD2 LDA
+	#00 SWP #0002 MUL2 ;entry-ptr ADD2 LDA2
+	;str-plumb .File/name DEO2
+	DUP2 str-len .File/length DEO2
+	.File/write DEO2
+	&op-done
+JMP2r
+
+@on-launch ( -> )
+	( list activation: launch the match, else plumb the filter text )
+	;list-count LDA #00 EQU ?&ol-plumb
+	apps-launch
+	JMP2r
+	&ol-plumb
+	;buf-filter INC2 LDA #00 EQU ?&ol-done
+	;str-plumb .File/name DEO2
+	;buf-filter INC2 LDA #00 SWP .File/length DEO2
+	;buf-filter INC2 INC2 .File/write DEO2
+	&ol-done
+JMP2r
+
+
+( --- Context suggestion row (launcher.md 4.2, context.md 8) --- )
+
+( sug-load: read sys/context/focus and surface the top installed rom
+  row; absent, empty or ungranted context leaves the default view )
+@sug-load ( -> )
+	sug-scan
+	#03 ui/mark-dirty
+JMP2r
+
+( sug-refresh: the idle re-read — repaint only when the row changed,
+  so an untouched canvas stays untouched between frames )
+@sug-refresh ( -> )
+	;sug-flag LDA ;rf-oldflag STA
+	#00 ;rf-i STA
+	&rf-cpy
+		;rf-i LDA #10 LTH ?&rf-cpy-go
+		!&rf-cmp
+		&rf-cpy-go
+		( the index extends to a short before ADD2 — a bare byte under
+		  the address short leaves ADD2 a byte short: silent underflow
+		  in non-strict VMs, WST_UNDERFLOW in strict ones )
+		;sug-id ;rf-i LDA #00 SWP ADD2 LDA
+		;rf-oldid ;rf-i LDA #00 SWP ADD2 STA
+		;rf-i LDA INC ;rf-i STA
+		!&rf-cpy
+	&rf-cmp
+	sug-scan
+	( a flag flip or a changed id is the only reason to repaint )
+	;sug-flag LDA ;rf-oldflag LDA NEQ ?&rf-dirty
+	#00 ;rf-j STA
+	&rf-id-loop
+		;rf-j LDA #10 LTH ?&rf-id-go
+		JMP2r
+		&rf-id-go
+		;rf-oldid ;rf-j LDA #00 SWP ADD2 LDA ;rf-a STA
+		;sug-id ;rf-j LDA #00 SWP ADD2 LDA ;rf-b STA
+		;rf-a LDA ;rf-b LDA NEQ ?&rf-dirty
+		;rf-a LDA #00 EQU ?&rf-clean
+		;rf-j LDA INC ;rf-j STA
+		!&rf-id-loop
+	&rf-clean
+	JMP2r
+	&rf-dirty
+	#03 ui/mark-dirty
+JMP2r
+@rf-oldflag $1
+@rf-i $1
+@rf-j $1
+@rf-a $1
+@rf-b $1
+@rf-oldid $10
+
+( sug-scan: the load logic without the repaint — parse, verify, build )
+@sug-scan ( -> )
+	#00 ;sug-flag STA
+	;path-focus ;sug-buf #0080 ctx-load
+	sug-parse
+	sug-verify
+	( only a verified candidate gets row text — build after a match )
+	;sug-flag LDA ?&sc-do
+	JMP2r
+	&sc-do
+	sug-build
+JMP2r
+
+( sug-parse: walk the focus TSV; the header skips, the first rom row's )
+( subject minus the rom: prefix becomes the candidate id )
+@sug-parse ( -> )
+	#0000 ;sug-i STA2
+	&sp-line
+		;sug-buf ;sug-i LDA2 ctx-line
+		;sug-p STA2
+		;sug-p LDA2 #0000 EQU2 ?&sp-done
+		;sug-i LDA2 #0000 EQU2 ?&sp-next
+		( rom row: "rom\t" )
+		;sug-p LDA2 LDA #72 NEQ ?&sp-next
+		;sug-p LDA2 #0001 ADD2 LDA #6f NEQ ?&sp-next
+		;sug-p LDA2 #0002 ADD2 LDA #6d NEQ ?&sp-next
+		;sug-p LDA2 #0003 ADD2 LDA #09 NEQ ?&sp-next
+		( the subject carries a rom: prefix; the launcher never )
+		( suggests itself )
+		;sug-p LDA2 #0004 ADD2 LDA #72 NEQ ?&sp-next
+		;sug-p LDA2 #0005 ADD2 LDA #6f NEQ ?&sp-next
+		;sug-p LDA2 #0006 ADD2 LDA #6d NEQ ?&sp-next
+		;sug-p LDA2 #0007 ADD2 LDA #3a NEQ ?&sp-next
+		;sug-p LDA2 #0008 ADD2 ;sug-p STA2
+		;sug-p LDA2 ;str-self sug-eq ?&sp-next
+		( copy the id, capped at 15 characters, terminated by NUL or )
+		( by the score column's tab — the focus view carries the score )
+		( in the same row, per context.md §4 )
+		#00 ;sug-n STA
+		&sug-copy
+			;sug-n LDA #0f LTH ?&sug-copy-go
+			!&sug-copied
+			&sug-copy-go
+			( the c: each EQU consumes the loaded byte plus its literal,
+			  so the checks reload — no DUP copies left on the stack )
+			;sug-p LDA2 ;sug-n LDA #00 SWP ADD2 LDA #00 EQU ?&sug-done
+			;sug-p LDA2 ;sug-n LDA #00 SWP ADD2 LDA #09 EQU ?&sug-done
+			( the store: the value byte first, the address short second —
+			  STA takes addr from the top short, value from the byte under )
+			;sug-p LDA2 ;sug-n LDA #00 SWP ADD2 LDA
+			;sug-id ;sug-n LDA #00 SWP ADD2
+			STA
+			;sug-n LDA INC ;sug-n STA
+			!&sug-copy
+		&sug-done
+		( terminate the id, raise the flag, return to the caller )
+		#00 ;sug-id ;sug-n LDA #00 SWP ADD2 STA
+		#01 ;sug-flag STA
+		!&sp-done
+		&sug-copied
+		#00 ;sug-id ;sug-n LDA #00 SWP ADD2 STA
+		#01 ;sug-flag STA
+		!&sp-done
+	&sp-next
+		;sug-i LDA2 INC2 ;sug-i STA2
+		!&sp-line
+	&sp-done
+JMP2r
+
+( sug-verify: only installed apps suggest — the candidate must match )
+( one of the apps.txt ids )
+@sug-verify ( -> )
+	;sug-flag LDA ?&sv-go
+	JMP2r
+	&sv-go
+	#00 ;sv-i STA
+	&sv-loop
+		;sv-i LDA ;count LDA LTH ?&sv-check
+		( no match: not installed, no suggestion )
+		#00 ;sug-flag STA
+		JMP2r
+		&sv-check
+		;entry-ptr ;sv-i LDA #00 SWP #0002 MUL2 ADD2 LDA2
+		;sug-id sug-eq ?&sv-hit
+		;sv-i LDA INC ;sv-i STA
+		!&sv-loop
+	&sv-hit
+JMP2r
+
+( sug-eq: NUL-terminated string equality, field-driven. ( a* b* -- flag ) )
+@sug-eq ( a* b* -- flag )
+	;sug-eb STA2
+	;sug-ea STA2
+	&eq-loop
+		( the c = the byte the field's pointer points at; the EQU )
+		( consumes the c and its literal, so later checks reload )
+		;sug-ea LDA2 LDA #00 EQU ?&eq-a-end
+		;sug-ea LDA2 LDA ;sug-eb LDA2 LDA NEQ ?&eq-no
+		;sug-ea LDA2 INC2 ;sug-ea STA2
+		;sug-eb LDA2 INC2 ;sug-eb STA2
+		!&eq-loop
+	&eq-a-end
+	( a ended: b must end too )
+	;sug-eb LDA2 LDA #00 EQU #01 EOR ?&eq-no
+	#01
+	JMP2r
+	&eq-no
+	#00
+JMP2r
+
+( sug-dismiss: Esc on the focused row hides it for the session )
+@sug-dismiss ( -> )
+	#00 ;sug-flag STA
+	#00 ;sug-sel STA
+	#03 ui/mark-dirty
+JMP2r
+
+( sug-launch: write the suggested id to the launch contract )
+@sug-launch ( -> )
+	;sug-id str-len
+	;str-launch .File/name DEO2
+	DUP2 .File/length DEO2
+	;sug-id .File/write DEO2
+JMP2r
+
+( build the row text once after a successful load: "> " + id )
+@sug-build ( -> )
+	( ctx-append returns the new cursor — chain the id after "> " )
+	;sug-line ;str-gt ctx-append
+	;sug-id ctx-append
+JMP2r
+
+@on-save ( -> )
+	( ui.tal hooks Ctrl+S here; the launcher keeps no form state )
+JMP2r
+
+( --- Key routing --- )
+
+@on-key ( -> )
+	.Controller/key DEI
+	( Alt+I: Day/Night polarity flip, hig §3 )
+	DUP #69 EQU .Controller/button DEI #02 AND #00 NEQ AND ?&k-theme
+	DUP #00 EQU ?&k-nav
+	DUP #1b EQU ?&k-esc
+	DUP #0d EQU ?&k-enter
+	DUP #08 EQU ?&k-backsp
+	DUP #7f EQU ?&k-backsp
+	( printable: lowercase, keep only [a-z0-9-] in the filter )
+	DUP #41 LTH ?&k-not-upper
+	DUP #5a GTH ?&k-not-upper
+	#20 ADD
+	&k-not-upper
+	DUP #61 LTH ?&k-check-digit
+	!&k-add
+	&k-check-digit
+	DUP #3a LTH ?&k-check-dash
+	!&k-ignore
+	&k-check-dash
+	DUP #2d EQU ?&k-add
+	!&k-ignore
+
+	&k-add
+	( cap the filter buffer at 16 characters )
+	;buf-filter INC2 LDA #00 SWP #0010 LTH2 ?&k-do-add
+	POP
+	BRK
+	&k-do-add
+	( typing returns a focused suggestion to the list; the row stays )
+	;sug-sel LDA ?&k-add-sug
+	STH
+	!&k-add-go
+	&k-add-sug
+	#00 ;sug-sel STA
+	STH
+	&k-add-go
+	;buf-filter INC2 INC2
+	;buf-filter INC2 LDA #00 SWP
+	ADD2 ( dst = buf + 2 + len )
+	STHr ROT ROT STA
+	;buf-filter INC2 LDA INC ;buf-filter INC2 STA
+	apps-rebuild
+	#02 ui/mark-dirty
+	BRK
+
+	&k-theme
+	POP
+	theme/flip
+	BRK
+
+	&k-ignore
+	POP
+	BRK
+
+	&k-esc
+	POP
+	( Esc clears the filter; with an empty filter it exits )
+	;sug-sel LDA ?&k-esc-sug
+	;buf-filter INC2 LDA #00 EQU ?&k-halt
+	apps-set-filter-empty
+	apps-rebuild
+	#02 ui/mark-dirty
+	BRK
+	&k-halt
+	#80 .System/state DEO
+	BRK
+
+	&k-esc-sug
+	sug-dismiss
+	BRK
+
+	&k-enter
+	POP
+	( the focused suggestion launches like any row )
+	;sug-sel LDA ?&k-enter-sug
+	on-launch
+	BRK
+	&k-enter-sug
+	sug-launch
+	BRK
+
+	&k-backsp
+	POP
+	;buf-filter INC2 LDA #00 EQU ?&k-bs-done
+	( drop the last character )
+	;buf-filter INC2 LDA #01 SUB DUP ;buf-filter INC2 STA
+	#00 SWP #0002 ADD2 ;buf-filter ADD2
+	#00 SWP STA
+	apps-rebuild
+	#02 ui/mark-dirty
+	&k-bs-done
+	BRK
+
+	&k-nav
+	POP
+	.Controller/button DEI
+	DUP #02 AND ?&k-plumb
+	DUP #10 AND ?&k-up
+	DUP #20 AND ?&k-down
+	( left/right and anything else: let the toolkit route it )
+	POP
+	!ui/on-key
+	&k-plumb
+	POP
+	on-plumb
+	BRK
+	&k-up
+	POP
+	( Up at the list top with a suggestion showing: the row takes the
+	  keyboard focus — a hint, never a reorder )
+	;sug-sel LDA ?&k-up-stay
+	;list-sel LDA #00 EQU ;sug-flag LDA AND ?&k-up-sug
+	list-step-up
+	BRK
+	&k-up-sug
+	#01 ;sug-sel STA
+	;rom-dirty LDA #04 ORA ;rom-dirty STA
+	BRK
+	&k-up-stay
+	BRK
+	&k-down
+	POP
+	( Down from the focused suggestion returns to the list )
+	;sug-sel LDA ?&k-down-list
+	list-step-down
+	BRK
+	&k-down-list
+	#00 ;sug-sel STA
+	;rom-dirty LDA #04 ORA ;rom-dirty STA
+	BRK
+
+( --- Form & Static Data --- )
+
+@launcher-form
+	00
+
+@hints-str "type 20 20 "enter 20 "open 20 20 "esc 20 "exit 00
+@str-plumb "plumb 00
+@str-gt "> 20 00
+@str-self "launcher 00
+@path-focus "sys/context/focus 00
+@str-prompt "filter 00
+@str-empty "no 20 "apps 00
+@str-made "made 20 "for 20 "volvelle 00
+@str-unmade "not 20 "made 20 "for 20 "volvelle 00
+( the suggestion working set: buffers live in the code segment, the )
+( zero page only holds the small state fields )
+@sug-id $10
+@sug-buf $80
+@sug-line $28
+@sug-i $2
+@sug-p $2
+@sug-n $1
+@sv-i $1
+@sug-ea $2
+@sug-eb $2
+
+~../../lib/ui/all.tal
+~../../lib/theme.tal
+~../../lib/context.tal
+~lib/apps.tal
+~lib/meta.tal
+~lib/str.tal
+~../../lib/pxdraw.tal
+
+@meta
+	00 ( version )
+	( one NUL-terminated block, lines separated by newlines — the
+	  Varvara metadata text is a single string, per the inspector )
+	"Volvelle 0a
+	"bergie 0a
+	"2025-11-28 0a
+	"Volvelle 20 "system 20 "launcher 00
+	02 ( fields )
+	56 0050 ( Varvara 80K )
+	57 0064 ( Volvelle platform 100K )

@@ -1,0 +1,222 @@
+( SPDX-License-Identifier: EUPL-1.2 )
+( Volvelle status bar: the pinned system telemetry strip from the dual-VM )
+( host (docs/launcher.md §3, HIG §6.1). Renders into a W×16 viewport at )
+( the top of the screen while the foreground ROM owns the pane below. )
+( )
+( Zero-idle: the ROM only executes on boot and when the host wakes it via )
+( the screen vector — on minute boundaries and when the foreground app )
+( changes. Each wake re-reads the host-written status.txt (key:value )
+( lines, e.g. `ctx:launcher`) and the Datetime device, then redraws. )
+( )
+( Zones (40 cols at W=320): time HH:MM at cols 0..4, net at 7..11, spool )
+( at 14..21, context at 24..33, battery at 35..39. Only data the host )
+( provides is drawn; absent zones stay blank paper. )
+( M1: web hosts provide only ctx:; net/spool/power arrive with the system-tree host. )
+
+|00 @System &vector $2 &expansion $2 &wst $1 &rst $1 &meta $2 &r $2 &g $2 &b $2 &debug $1 &state $1
+|20 @Screen &vector $2 &width $2 &height $2 &auto $1 &pad $1 &x $2 &y $2 &addr $2 &pixel $1 &sprite $1
+|c0 @DateTime &year $2 &month $1 &day $1 &hour $1 &minute $1 &second $1 &dotw $1 &doty $2 &isdst $1
+|a0 @File &vector $2 &success $2 &stat $2 &delete $1 &append $1 &name $2 &length $2 &read $2 &write $2
+
+|0000
+@ctx-len ( -- ) $1
+@time-buf ( -- ) $6 ( "HH:MM" NUL )
+@ctx-buf ( -- ) $0d ( slug, 12 chars + NUL )
+@buf ( -- ) $80
+@rs-src ( -- ) $2
+@fc-p ( -- ) $2
+@ds-x ( -- ) $2
+@fp-y ( -- ) $1
+@fp-x ( -- ) $2
+@fp-rem ( -- ) $2
+@t-ten ( -- ) $1
+@t-one ( -- ) $1
+@h-ten ( -- ) $1
+@h-one ( -- ) $1
+
+( the theme module's state registers: theme/polar, theme/user-pol,
+  theme/user — declared by the consumer, see lib/theme.tal )
+@theme &polar $1 &user-pol $1 &user $6
+
+|0100 ( -> )
+	;meta #06 DEO2
+
+@on-reset ( -> )
+	( theme: the user's .theme wins; HIG day/night built-ins otherwise )
+	theme/load
+	;on-wake .Screen/vector DEO2
+	read-state
+	read-time
+	redraw
+BRK
+
+( host wake: minute boundary or foreground change )
+@on-wake ( -> )
+	read-state
+	read-time
+	redraw
+BRK
+
+@read-state ( -> )
+	( status.txt: flat key:value lines; only ctx: is consumed today )
+	#00 ;ctx-len STA
+	;str-state .File/name DEO2
+	#0080 .File/length DEO2
+	;buf .File/read DEO2
+	.File/success DEI2 #0000 EQU2 ?&rs-done
+	#00 ;buf .File/success DEI2 ADD2 STA
+	;buf find-ctx
+	( no ctx line: leave the buffer empty )
+	DUP2 #0000 EQU2 ?&rs-done
+	;rs-src STA2
+	#00 ;ctx-len STA
+	&rs-copy
+		( cap the slug at 12 chars )
+		;ctx-len LDA #0c LTH ?&rs-next
+		POP
+		!&rs-end
+		&rs-next
+		( end of slug? )
+		;rs-src LDA2 LDA DUP ?&rs-char
+		POP
+		!&rs-term
+		&rs-char
+		( newline ends the slug; keep c through the test )
+		#0a OVR EQU ?&rs-term
+		( ctx-buf[len] = c )
+		;ctx-buf ;ctx-len LDA #00 SWP ADD2 STA
+		;rs-src LDA2 INC2 ;rs-src STA2
+		;ctx-len LDA INC ;ctx-len STA
+		!&rs-copy
+	&rs-end
+	POP
+	&rs-term
+	#00 ;ctx-buf ;ctx-len LDA #00 SWP ADD2 STA
+JMP2r
+&rs-done
+JMP2r
+
+@find-ctx ( buf* -> ptr* )
+	;fc-p STA2
+	&fc-line
+		( line starts with "ctx:"? each check stands alone on the stack )
+		;fc-p LDA2 LDA #63 EQU ?&fc-t
+		!&fc-next
+		&fc-t
+		;fc-p LDA2 INC2 LDA #74 EQU ?&fc-x
+		!&fc-next
+		&fc-x
+		;fc-p LDA2 #0002 ADD2 LDA #78 EQU ?&fc-colon
+		!&fc-next
+		&fc-colon
+		;fc-p LDA2 #0003 ADD2 LDA #3a EQU ?&fc-found
+		!&fc-next
+		&fc-found
+		( pointer past the colon )
+		;fc-p LDA2 #0004 ADD2
+	JMP2r
+	&fc-none
+	#0000
+	JMP2r
+	&fc-next
+	( advance to end of line, then past it )
+	&fc-scan
+		;fc-p LDA2 LDA DUP #00 EQU ?&fc-none
+		#0a EQU ?&fc-nl
+		;fc-p LDA2 INC2 ;fc-p STA2
+		!&fc-scan
+		&fc-nl
+		;fc-p LDA2 INC2 ;fc-p STA2
+		!&fc-line
+JMP2r
+
+@read-time ( -> )
+	( split minutes )
+	.DateTime/minute DEI DUP #0a DIV ;t-ten STA
+	.DateTime/minute DEI ;t-ten LDA #0a MUL SUB ;t-one STA
+	( split hours )
+	.DateTime/hour DEI DUP #0a DIV ;h-ten STA
+	.DateTime/hour DEI ;h-ten LDA #0a MUL SUB ;h-one STA
+	( compose "HH:MM" )
+	;h-ten LDA #30 ADD ;time-buf STA
+	;h-one LDA #30 ADD ;time-buf INC2 STA
+	#3a ;time-buf #0002 ADD2 STA
+	;t-ten LDA #30 ADD ;time-buf #0003 ADD2 STA
+	;t-one LDA #30 ADD ;time-buf #0004 ADD2 STA
+	#00 ;time-buf #0005 ADD2 STA
+JMP2r
+
+@redraw ( -> )
+	fill-paper
+	;time-buf #0000 draw-str
+	;ctx-buf #0018 draw-str
+JMP2r
+
+@fill-paper ( -> )
+	#00 ;fp-y STA
+	&fp-strip
+		#0000 ;fp-x STA2
+		&fp-chunk
+			( remaining = W - fp-x; LDA2: fp-x is 16-bit and wraps at 256 )
+			.Screen/width DEI2 ;fp-x LDA2 SUB2 ;fp-rem STA2
+			;fp-rem LDA2 #0000 EQU2 ?&fp-done
+			;fp-x LDA2 .Screen/x DEO2
+			;fp-y LDA #00 SWP .Screen/y DEO2
+			;solid-tile .Screen/addr DEO2
+			;fp-rem LDA2 #0080 GTH2 ?&fp-full
+			( tail chunk: (rem>>3 - 1)<<4 | advance-right )
+			;fp-rem LDA2 #03 SFT2 #01 SUB #40 SFT #02 ORA .Screen/auto DEO
+			#00 .Screen/sprite DEO ( solid tile, blend 0: paper )
+			!&fp-done
+			&fp-full
+			#f2 .Screen/auto DEO
+			#00 .Screen/sprite DEO
+			;fp-x LDA2 #0080 ADD2 ;fp-x STA2
+			!&fp-chunk
+		&fp-done
+		( next 8px row of the strip )
+		;fp-y LDA #08 ADD DUP ;fp-y STA
+		#10 LTH ?&fp-strip
+JMP2r
+
+@draw-str ( str* col -> )
+	( single sprites: no auto advance )
+	#00 .Screen/auto DEO
+	#30 SFT2 ;ds-x STA2 ( col is a short: x = col * 8 )
+	&ds-loop
+		( next glyph, or done at the NUL )
+		LDAk DUP #00 EQU ?&ds-done
+		( ink glyphs, transparent background: blend 0x05 )
+		#20 SUB #00 SWP #40 SFT2 ;mono-font ADD2 .Screen/addr DEO2
+		;ds-x LDA2 .Screen/x DEO2
+		#0000 .Screen/y DEO2
+		#05 .Screen/sprite DEO
+		.Screen/addr DEI2 #0008 ADD2 .Screen/addr DEO2
+		#0008 .Screen/y DEO2
+		#05 .Screen/sprite DEO
+		;ds-x LDA2 #0008 ADD2 ;ds-x STA2
+		INC2
+		!&ds-loop
+	&ds-done
+	POP
+	POP2
+JMP2r
+
+@str-state ( -- ) "status.txt 00
+@solid-tile ( -- ) ff ff ff ff ff ff ff ff
+
+@meta
+	00 ( version )
+	( one NUL-terminated block, newline-separated lines )
+	"Volvelle 20 "Status 0a
+	"bergie 0a
+	"2025-11-29 0a
+	"Pinned 20 "system 20 "telemetry 20 "strip 00
+	02 ( fields )
+	56 0050 ( Varvara 80K )
+	57 0064 ( Volvelle platform 100K )
+
+@mono-font
+~../../fonts/atkinson-mono-8x16.tal
+
+~../../lib/theme.tal

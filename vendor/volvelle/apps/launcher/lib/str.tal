@@ -1,0 +1,33 @@
+( SPDX-License-Identifier: EUPL-1.2 )
+( Small string helpers shared by the launcher ROM and its libs. )
+( Named without the ui.tal slash namespace so both can be included. )
+
+@str-len ( str* -- len* )
+	DUP2
+	&len-loop
+		LDAk #00 EQU ?&len-done
+		INC2
+		!&len-loop
+	&len-done
+	SWP2 SUB2
+JMP2r
+
+@str-eq ( a* b* -- flag )
+	( NUL-terminated string equality )
+	STH2
+	&eq-loop
+		( a char, then b char: RST top is still b* when loaded )
+		LDAk
+		STH2kr LDA
+		EQU ?&eq-ok
+		POP2r #00 JMP2r
+		&eq-ok
+		( equal: done when a[i] is the terminator )
+		LDAk
+		#00 EQU ?&eq-done
+		INC2
+		STH2r INC2 STH2
+		!&eq-loop
+	&eq-done
+	POP2r #01
+JMP2r

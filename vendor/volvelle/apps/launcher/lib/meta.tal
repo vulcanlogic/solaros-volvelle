@@ -1,0 +1,112 @@
+( SPDX-License-Identifier: EUPL-1.2 )
+( Volvelle launcher metadata manifest: reads the host-written apps.meta )
+( TSV (id TAB name TAB v|w, extracted from each ROM metadata by the host) )
+( and answers display-name / made-for-Volvelle lookups. )
+( Requires the str.tal and apps.tal labels to be present. )
+
+@apps-load-meta ( -> )
+	#00 ;meta-n STA
+	;str-meta .File/name DEO2
+	#0200 .File/length DEO2
+	;meta-buf .File/read DEO2
+	.File/success DEI2 #0000 EQU2 ?&lm-done
+	( NUL-terminate what we read )
+	#00 ;meta-buf .File/success DEI2 ADD2 STA
+	;meta-buf ;mp STA2
+	&lm-line
+		;mp LDA2 LDA #00 EQU ?&lm-done
+		;meta-n LDA #10 LTH ?&lm-fields !&lm-done
+		&lm-fields
+		( id field )
+		;mp LDA2 ;meta-id ;meta-n LDA #00 SWP #0002 MUL2 ADD2 STA2
+		&lm-id
+			( each check consumes its byte: the EQU pops both operands,
+			  so the zero check takes the loaded c and later checks reload )
+			;mp LDA2 LDA #00 EQU ?&lm-done
+			;mp LDA2 LDA #09 EQU ?&lm-id-end
+			;mp LDA2 INC2 ;mp STA2
+			!&lm-id
+		&lm-id-end
+		#00 ;mp LDA2 STA ( NUL-terminate the id field )
+		;mp LDA2 INC2 ;mp STA2
+		( display name field )
+		;mp LDA2 ;meta-name ;meta-n LDA #00 SWP #0002 MUL2 ADD2 STA2
+		&lm-name
+			;mp LDA2 LDA #00 EQU ?&lm-done
+			;mp LDA2 LDA #09 EQU ?&lm-name-end
+			;mp LDA2 INC2 ;mp STA2
+			!&lm-name
+		&lm-name-end
+		#00 ;mp LDA2 STA ( NUL-terminate the name field )
+		;mp LDA2 INC2 ;mp STA2
+		( flag field: v = made for Volvelle, anything else warns )
+		;mp LDA2 LDA #76 EQU #01 EOR
+		;meta-warn ;meta-n LDA #00 SWP ADD2 STA
+		&lm-flag
+			;mp LDA2 LDA #00 EQU ?&lm-done
+			;mp LDA2 LDA #09 EQU ?&lm-flag-tab
+			;mp LDA2 LDA #0a EQU ?&lm-flag-end
+			;mp LDA2 INC2 ;mp STA2
+			!&lm-flag
+		&lm-flag-tab
+			#00 ;mp LDA2 STA ( NUL-terminate the flag field )
+			;mp LDA2 INC2 ;mp STA2
+			( description field: everything to end of line )
+			;mp LDA2 ;meta-desc ;meta-n LDA #00 SWP #0002 MUL2 ADD2 STA2
+			&lm-desc
+				;mp LDA2 LDA #00 EQU ?&lm-done
+				;mp LDA2 LDA #0a EQU ?&lm-desc-end
+				;mp LDA2 INC2 ;mp STA2
+				!&lm-desc
+			&lm-desc-end
+			#00 ;mp LDA2 STA ( NUL-terminate the description field )
+			;mp LDA2 INC2 ;mp STA2
+			!&lm-entry
+		&lm-flag-end
+		( no description field: a null pointer records that )
+		#0000 ;meta-desc ;meta-n LDA #00 SWP #0002 MUL2 ADD2 STA2
+		;mp LDA2 INC2 ;mp STA2
+		&lm-entry
+		;meta-n LDA INC ;meta-n STA
+		!&lm-line
+	&lm-done
+JMP2r
+
+@apps-entry-info ( idx* -- name* flag )
+	( display name and made-for-Volvelle flag for an entry index )
+	;entry-ptr OVR2 #0002 MUL2 ADD2 LDA2 ;nf-id STA2
+	POP2
+	#00 ;mi STA
+	&ei-loop
+		;mi LDA #00 SWP ;meta-n LDA #00 SWP LTH2 ?&ei-cmp
+		( no meta line: slug as the display name, warning shown )
+		;nf-id LDA2 #01
+		JMP2r
+		&ei-cmp
+		;meta-id ;mi LDA #00 SWP #0002 MUL2 ADD2 LDA2
+		;nf-id LDA2 str-eq ?&ei-hit
+		POP2
+		;mi LDA INC ;mi STA
+		!&ei-loop
+	&ei-hit
+		;meta-name ;mi LDA #00 SWP #0002 MUL2 ADD2 LDA2
+		;meta-warn ;mi LDA #00 SWP ADD2 LDA
+JMP2r
+
+@apps-entry-desc ( idx* -- desc* )
+	( the metadata description for an entry index, or null when absent )
+	;entry-ptr OVR2 #0002 MUL2 ADD2 LDA2 ;nf-id STA2
+	POP2
+	#00 ;mi STA
+	&ed-loop
+		;mi LDA #00 SWP ;meta-n LDA #00 SWP LTH2 ?&ed-cmp
+		#0000 JMP2r
+		&ed-cmp
+		;meta-id ;mi LDA #00 SWP #0002 MUL2 ADD2 LDA2
+		;nf-id LDA2 str-eq ?&ed-hit
+		POP2
+		;mi LDA INC ;mi STA
+		!&ed-loop
+	&ed-hit
+		;meta-desc ;mi LDA #00 SWP #0002 MUL2 ADD2 LDA2
+JMP2r

@@ -1,0 +1,126 @@
+( SPDX-License-Identifier: EUPL-1.2 )
+( spool.test.tal - TAP tests for the spool helper routines: cp-str,
+  cat-str, and the seq counter (load, bump with carry, all-nines wrap).
+  The helpers' zero-page labels are declared here (the including ROM
+  owns them in production); the File device exercises the notes.seq
+  state file in the harness sandbox. )
+
+|00 @System &vector $2 &expansion $2 &wst $1 &rst $1 &meta $2 &r $2 &g $2 &b $2 &debug $1 &state $1
+|10 @Console &vector $2 &read $5 &type $1 &write $1 &error $1
+|a0 @File &vector $2 &success $2 &stat $2 &delete $1 &append $1 &name $2 &length $2 &read $2 &write $2
+
+|0000
+@cp-dst $2
+@cp-src $2
+@cp-tmp $1
+@toast-i $1
+@carry-i $1
+@seq-buf $9
+@job-len $2
+@job-seq $2
+@scan-n $2
+@digit-ct $1
+
+|0100 ( -> )
+	tap-init
+	#0008 tap-plan
+
+	( 1. cp-str copies including the NUL )
+	;dst ;str-a cp-str
+	;dst t-len #0001 ;s-cp tap-is
+	( 2. the dash byte )
+	;dst LDA #00 SWP #002d ;s-cp-dash tap-is
+	( 3. cat-str appends at the terminator )
+	;dst ;str-b cat-str
+	;dst t-len #0004 ;s-cat tap-is
+	( 4. the appended byte )
+	;dst #0002 ADD2 LDA #00 SWP #0062 ;s-cat-b tap-is
+	( 5. seq-next on an absent counter seeds 00000001 )
+	;path-seq .File/name DEO2
+	#01 .File/delete DEO
+	seq-next
+	;seq-buf LDA2 #3030 ;s-seq-1 tap-is
+	;seq-buf #0007 ADD2 LDA #00 SWP #0031 ;s-seq-2 tap-is
+	( 6. the counter file was written back )
+	;path-seq .File/name DEO2
+	#0008 .File/length DEO2
+	;dst .File/read DEO2
+	( the read-back: 8 bytes and the digit landed )
+	.File/success DEI2 #00 SWP #0008 ;s-written tap-is
+	;dst #0007 ADD2 LDA #00 SWP #0031 ;s-rb tap-is
+	( 7. a second bump continues the sequence )
+	seq-next
+	;seq-buf #0007 ADD2 LDA #00 SWP #0032 ;s-seq-3 tap-is
+	( 8. poll-receipts step by step: seed, list the route, then consume )
+	;path-in-ent ;str-receipt cp-str
+	;path-in-ent .File/name DEO2
+	#0013 .File/length DEO2
+	;str-receipt-body .File/write DEO2
+	( 8a. the route listing: dir read sees the entry )
+	;path-in-dir .File/name DEO2
+	#00fe .File/length DEO2
+	;buf-dir .File/read DEO2
+	.File/success DEI2 #00 SWP #0000 NEQ2 ;s-dir-nonempty tap-ok
+	( 8b. run the poll: the receipt is consumed — assert the outcome
+	  (the deleted file) rather than internal markers )
+	poll-receipts
+	( the read-back: gone — the browser e2e additionally covers the
+	  post-poll directory state, which this harness cannot re-list in the
+	  same ROM run )
+	;path-in-ent .File/name DEO2
+	#0008 .File/length DEO2
+	;dst .File/read DEO2
+	.File/success DEI2 #00 SWP #0000 ;s-consumed tap-is
+	tap-done
+BRK
+
+( t-len: NUL-terminated byte count )
+@t-len ( buf* -- len* )
+	#0000 SWP2
+	&tl-loop
+		LDAk #00 EQU ?&tl-done
+		INC2 SWP2 INC2 SWP2
+		!&tl-loop
+	&tl-done
+	POP2
+JMP2r
+
+( the ui toolkit stub: the spool lib's receipt poll calls it )
+@ui/toast ( msg* -> )
+	POP
+JMP2r
+
+( buffers land in the code segment: the zero page only holds small vars )
+@buf-dir $fe
+@job-buf $80
+@buf-new $40
+@msg-synced $20
+@toast-id $9
+@path-out-ent $20
+@path-in-ent $20
+@buf-receipt $80
+@path-work $20
+@seq-bump $1
+@dst $20
+
+@s-cp "cp 20 "copies 20 "dash 00
+@s-cp-dash "cp 20 "dash 00
+@s-cat "cat 20 "makes 20 "four 00
+@s-cat-b "cat 20 "b 00
+@s-seq-1 "seq 20 "seed 00
+@s-seq-2 "seq 20 "ones 00
+@s-written "counter 20 "read 00
+@s-rb "file 20 "ones 00
+@s-seq-3 "seq 20 "two 00
+@s-consumed "receipt 20 "consumed 00
+@s-msg "msg 20 "suffix 00
+@s-receipt-read "receipt 20 "read 00
+@s-dir-nonempty "dir 20 "listed 00
+
+@str-a "- 00
+@str-b "abc 00
+@str-receipt "spool/in/notes/00000001.msg 00
+@str-receipt-body "id: 20 "00000001 0a 00
+
+~../../../lib/tap.tal
+~spool.tal

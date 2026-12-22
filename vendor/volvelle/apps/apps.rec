@@ -1,0 +1,41 @@
+# Volvelle first-party app registry (work document #5).
+# A Volvelle recfile (docs/file_formats.md §4.2); one record per app.
+#
+# Id:        slug; assembled to build/roms/<id>/<id>.rom, served/installed as
+#            apps/<id>/<id>.rom
+# Source:    for in-repo apps, the entry .tal path relative to the repo root
+#            (apps/<slug>/...). For apps living in their own repositories,
+#            sibling:<repo>/<rom-path>, resolved against APP_ROOT (default:
+#            the directory above this repository) until signed releases
+#            exist (work document #6).
+# System:    yes = resident system chrome; excluded from the per-app PWA
+#            generation and not user-launchable elsewhere; still installed
+#            by hosts. Omitted otherwise.
+# Platforms: which hosts ship the ROM; the single place where "each platform
+#            has their own selection" is expressed. web and macos currently
+#            ship the same set; tdeck/android/flatpak land with their hosts.
+
+Id: launcher
+Source: apps/launcher/launcher.tal
+Platforms: web macos
+
+Id: status
+Source: apps/status/status.tal
+System: yes
+Platforms: web macos
+
+Id: edit
+Source: sibling:edit/rom/edit.rom
+Platforms: web macos
+
+Id: calculator
+Source: sibling:calculator/rom/calculator.rom
+Platforms: web macos
+
+Id: ui-gallery
+Source: apps/ui-gallery/ui-gallery.tal
+Platforms: web macos
+
+Id: notes
+Source: apps/notes/notes.tal
+Platforms: web macos

@@ -1,0 +1,121 @@
+( SPDX-License-Identifier: EUPL-1.2 )
+( Tap test for the launcher app-list lib: apps.txt parsing, the metadata )
+( manifest, the type-to-filter combiner, list-record construction and )
+( the launch contract. )
+( Run via the pi-uxn harness: uxn_test apps/launcher/test.tal )
+
+|00 @System &vector $2 &expansion $2 &wst $1 &rst $1 &meta $2 &r $2 &g $2 &b $2 &debug $1 &state $1
+|a0 @File &vector $2 &success $2 &stat $2 &delete $1 &append $1 &name $2 &length $2 &read $2 &write $2
+|d0 @AgentTest &plan $2 &assert $1 &mark $1 &check $1 &msg $2 &snap $2 &len $2 &done $1
+
+|0000
+( pinned at 0x0003 for the host smoke test )
+@count ( -- ) $1
+
+|0100
+	;tap-init JSR2
+	#0012 ;tap-plan JSR2
+	;probe-main JSR2
+	#df .AgentTest/done DEO
+BRK
+
+@probe-main ( -> )
+	( write fixtures through the File device )
+	;str-fixture .File/name DEO2
+	;fixture-end ;fixture SUB2 .File/length DEO2
+	;fixture .File/write DEO2
+	;str-fmeta .File/name DEO2
+	;fmeta-end ;fmeta SUB2 .File/length DEO2
+	;fmeta .File/write DEO2
+	( parse both )
+	;load-apps JSR2
+	;meta-n LDA #00 SWP #0002 ;msg-metan tap-is
+	;count LDA #00 SWP #0004 ;msg-count tap-is
+	( empty filter: every app is listed, selection resets )
+	;apps-rebuild JSR2
+	;list-count LDA #00 SWP #0004 ;msg-all tap-is
+	;list-sel LDA #00 SWP #0000 ;msg-sel0 tap-is
+	( display names come from the metadata manifest )
+	;item-buf ;f-name-smoke str-eq #00 SWP #0001 ;msg-name0 tap-is
+	( the second item is editor, which declares the 0x57 platform degree )
+	;item-buf #000b ADD2 ;f-name-editor str-eq #00 SWP #0001 ;msg-name1 tap-is
+	;item-flags LDA #00 SWP #0001 ;msg-warn0 tap-is
+	;item-flags INC2 LDA #00 SWP #0000 ;msg-warn1 tap-is
+	( entries without meta lines fall back to the slug + warning )
+	;item-idx INC2 INC2 LDA #00 SWP #0002 ;msg-idx2 tap-is
+	;item-buf #0012 ADD2 ;str-zebra str-eq #00 SWP #0001 ;msg-name2 tap-is
+	;item-flags INC2 INC2 LDA #00 SWP #0001 ;msg-warn2 tap-is
+	( prefix filter: 'ed' matches editor only )
+	;f-ed apps-set-filter
+	;str-smoke apps-match #00 SWP #0000 ;msg-m-smoke tap-is
+	;str-editor apps-match #00 SWP #0001 ;msg-m-editor tap-is
+	;apps-rebuild JSR2
+	;list-count LDA #00 SWP #0001 ;msg-ed tap-is
+	( uppercase filter folds the same way )
+	;f-ED apps-set-filter
+	;apps-rebuild JSR2
+	;list-count LDA #00 SWP #0001 ;msg-ED tap-is
+	( zero matches )
+	;f-zz apps-set-filter
+	;apps-rebuild JSR2
+	;list-count LDA #00 SWP #0000 ;msg-zz tap-is
+	( oversize names are truncated to 24 chars + NUL: the 4th item starts )
+	( at 11+7+10 = 28, its 22-char id is under the cap so NUL lands at 50 )
+	apps-set-filter-empty
+	;apps-rebuild JSR2
+	;item-buf #0032 ADD2 LDA #00 SWP #0000 ;msg-trunc tap-is
+	( launching writes the selected item's id, not its display name )
+	#01 ;list-sel STA
+	;apps-launch JSR2
+	;str-launchback .File/name DEO2
+	#0006 .File/length DEO2
+	;launch-back .File/read DEO2
+	;launch-back ;f-editor str-eq #00 SWP #0001 ;msg-launch tap-is
+	JMP2r
+
+@fixture
+	"smoke 0a "editor 0a "zebra-app 0a "abcdefghijklmnopqrstuv 0a
+@fixture-end
+
+@fmeta
+	"smoke 09 "Smoke 20 "Test 09 "w 0a
+	"editor 09 "Editor 09 "v 0a
+@fmeta-end
+
+@str-fixture "apps.txt 00
+@str-fmeta "apps.meta 00
+@str-launchback "launch 00
+@f-ed "ed 00
+@f-ED "ED 00
+@f-zz "zz 00
+@f-editor "editor 00
+@f-name-smoke "Smoke 20 "Test 00
+@f-name-editor "Editor 00
+@str-zebra "zebra-app 00
+@str-smoke "smoke 00
+@str-editor "editor 00
+@launch-back $8
+
+@msg-count "parsed-count 00
+@msg-all "all-listed 00
+@msg-sel0 "sel-reset 00
+@msg-name0 "name0 00
+@msg-name1 "name1 00
+@msg-warn0 "warn0 00
+@msg-warn1 "warn1 00
+@msg-idx2 "idx2 00
+@msg-name2 "name2 00
+@msg-warn2 "warn2 00
+@msg-m-smoke "m-smoke 00
+@msg-m-editor "m-editor 00
+@msg-ed "ed-match 00
+@msg-ED "ED-match 00
+@msg-zz "no-match 00
+@msg-trunc "trunc-24 00
+@msg-launch "launch-id 00
+@msg-metan "meta-n 00
+
+~../../lib/tap.tal
+~lib/apps.tal
+~lib/meta.tal
+~lib/str.tal

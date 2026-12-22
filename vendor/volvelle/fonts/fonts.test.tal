@@ -1,0 +1,117 @@
+( SPDX-License-Identifier: EUPL-1.2 )
+( Tap test for the bundled font atlases: the solid cell tiles land at )
+( the documented offsets and glyph spot-checks match the generated )
+( rasters, pinning the canonical HIG §4.2 metrics. )
+( Run via the pi-uxn harness: uxn_test lib/fonts.test.tal )
+
+|00 @System &vector $2 &expansion $2 &wst $1 &rst $1 &meta $2 &r $2 &g $2 &b $2 &debug $1 &state $1
+|10 @Console &vector $2 &read $1 &pad $4 &write $1
+|d0 @AgentTest &plan $2 &assert $1 &mark $1 &check $1 &msg $2 &snap $2 &len $2 &done $1
+
+|0100
+	;tap-init JSR2
+	#0036 ;tap-plan JSR2
+
+	( solid cell tile first/last bytes for all six atlases )
+	;font-atlas #05f0 ADD2 LDA #00 SWP #00ff ;s-solid ;tap-is JSR2
+	;font-atlas #05ff ADD2 LDA #00 SWP #00ff ;s-solid ;tap-is JSR2
+	;font-atlas-mono #05f0 ADD2 LDA #00 SWP #00ff ;s-solid ;tap-is JSR2
+	;font-atlas-mono #05ff ADD2 LDA #00 SWP #00ff ;s-solid ;tap-is JSR2
+	;font-atlas-8 #02f8 ADD2 LDA #00 SWP #00ff ;s-solid ;tap-is JSR2
+	;font-atlas-8 #02ff ADD2 LDA #00 SWP #00ff ;s-solid ;tap-is JSR2
+	;font-atlas-mono-8 #02f8 ADD2 LDA #00 SWP #00ff ;s-solid ;tap-is JSR2
+	;font-atlas-mono-8 #02ff ADD2 LDA #00 SWP #00ff ;s-solid ;tap-is JSR2
+	;font-atlas-16 #11d0 ADD2 LDA #00 SWP #00ff ;s-solid ;tap-is JSR2
+	;font-atlas-16 #11ff ADD2 LDA #00 SWP #00ff ;s-solid ;tap-is JSR2
+	;font-atlas-mono-16 #11d0 ADD2 LDA #00 SWP #00ff ;s-solid ;tap-is JSR2
+	;font-atlas-mono-16 #11ff ADD2 LDA #00 SWP #00ff ;s-solid ;tap-is JSR2
+
+	( glyph spot checks: 'H' code 0x48, index 40 )
+	( 8x8 row 2: stem pair 0x44 - the hand-tuned cut shares one design )
+	;font-atlas-8 #0142 ADD2 LDA #00 SWP #0044 ;s-h8 ;tap-is JSR2
+	;font-atlas-mono-8 #0142 ADD2 LDA #00 SWP #0044 ;s-h8 ;tap-is JSR2
+	( 8x8 face differentiation: mono I/l carry serifs (docs/fonts.md),
+  the shared proportional cut keeps plain stems. 'I' code 0x49 at
+  0x148, 'l' code 0x6c at 0x260, row 6 at +6 )
+	;font-atlas-8 #0148 ADD2 LDA #00 SWP #0010 ;s-i8-plain ;tap-is JSR2
+	;font-atlas-mono-8 #0148 ADD2 LDA #00 SWP #0038 ;s-i8 ;tap-is JSR2
+	;font-atlas-mono-8 #014e ADD2 LDA #00 SWP #0038 ;s-i8 ;tap-is JSR2
+	;font-atlas-8 #0260 ADD2 LDA #00 SWP #0010 ;s-l8-plain ;tap-is JSR2
+	;font-atlas-mono-8 #0260 ADD2 LDA #00 SWP #0030 ;s-l8 ;tap-is JSR2
+	;font-atlas-mono-8 #0266 ADD2 LDA #00 SWP #0018 ;s-l8 ;tap-is JSR2
+	( 8x16 bowl repairs: no left-edge bump at the widest row. 'O' code
+  0x4f row 8 at 0x2f8 = 0x42, 'o' code 0x6f row 8 at 0x4f8 = 0x44 )
+	;font-atlas #02f8 ADD2 LDA #00 SWP #0042 ;s-bowl ;tap-is JSR2
+	;font-atlas-mono #02f8 ADD2 LDA #00 SWP #0042 ;s-bowl ;tap-is JSR2
+	;font-atlas #04f8 ADD2 LDA #00 SWP #0044 ;s-bowl ;tap-is JSR2
+	( Nordic bowls in the mono cut carry the same hinted bump: Ö row 8
+  at 0x6a8 = 0x42, Ø row 8 at 0x6b8 = 0x52 (slash pixel kept) )
+	;font-atlas-mono #06a8 ADD2 LDA #00 SWP #0042 ;s-bowl ;tap-is JSR2
+	;font-atlas-mono #06b8 ADD2 LDA #00 SWP #0052 ;s-bowl ;tap-is JSR2
+	( 16x24 half-major: row 6 left byte = stem 0x18 )
+	;font-atlas-16 #0786 ADD2 LDA #00 SWP #0018 ;s-h16 ;tap-is JSR2
+	( 16x24 crossbar row 11: left 0x1f, right 0xf8 )
+	;font-atlas-16 #078b ADD2 LDA #00 SWP #001f ;s-h16 ;tap-is JSR2
+	;font-atlas-16 #07a3 ADD2 LDA #00 SWP #00f8 ;s-h16 ;tap-is JSR2
+
+	( Nordic section: slot table byte for 'ø' (code 0xf8, slot 14) and a
+  ø glyph byte per scale - the atlas carries the Volvelle Nordic set
+  after the solid tile, docs/hig.md 4.1 )
+	;font-atlas-8 #0358 ADD2 LDA #00 SWP #000e ;s-oe ;tap-is JSR2
+	;font-atlas-8 #03ca ADD2 LDA #00 SWP #0038 ;s-oe ;tap-is JSR2
+	;font-atlas #0658 ADD2 LDA #00 SWP #000e ;s-oe ;tap-is JSR2
+	;font-atlas #0736 ADD2 LDA #00 SWP #003a ;s-oe ;tap-is JSR2
+	( e/d/bdpq/bracket repairs: std e 0x45a row 10 = 0x22 (1px terminal),
+  mono d 0x444 row 4 = 0x04 (1px ascender), mono b 0x426 row 6 = 0x7c
+  (connected bowl), mono q 0x51d row 13 = 0x06 (tail in cell), mono [
+  0x3b4 row 4 = 0x18 + mono ( 0x84 row 4 = 0x10 (std geometry), std )
+  0x94 row 4 = 0x10 (mirrors '(') )
+	;font-atlas #045a ADD2 LDA #00 SWP #0022 ;s-bowl ;tap-is JSR2
+	;font-atlas-mono #0444 ADD2 LDA #00 SWP #0002 ;s-capstem ;tap-is JSR2
+	;font-atlas-mono #051c ADD2 LDA #00 SWP #0002 ;s-capstem ;tap-is JSR2
+	;font-atlas-mono #0426 ADD2 LDA #00 SWP #007c ;s-capstem ;tap-is JSR2
+	;font-atlas-mono #051d ADD2 LDA #00 SWP #0006 ;s-capstem ;tap-is JSR2
+	;font-atlas-mono #03b4 ADD2 LDA #00 SWP #0018 ;s-capstem ;tap-is JSR2
+	;font-atlas-mono #0084 ADD2 LDA #00 SWP #0008 ;s-capstem ;tap-is JSR2
+	;font-atlas #0094 ADD2 LDA #00 SWP #0010 ;s-capstem ;tap-is JSR2
+	;font-atlas-16 #1258 ADD2 LDA #00 SWP #000e ;s-oe ;tap-is JSR2
+	;font-atlas-16 #14d8 ADD2 LDA #00 SWP #0003 ;s-oe ;tap-is JSR2
+	( 8x8 E/F stem orientation: normal-facing stems in the centered
+  layout: 'E' 0x45 row 1 at 0x129, 'F' 0x46 row 6 at 0x136 )
+	;font-atlas-8 #0129 ADD2 LDA #00 SWP #0040 ;s-capstem ;tap-is JSR2
+	;font-atlas-mono-8 #0129 ADD2 LDA #00 SWP #0040 ;s-capstem ;tap-is JSR2
+	;font-atlas-8 #0136 ADD2 LDA #00 SWP #0040 ;s-capstem ;tap-is JSR2
+	( 8x16 bowl-wall repairs: 'c' 0x63 rows 8/9 at 0x438/0x439 = 0x40,
+  'S' 0x53 row 10 at 0x33a = 0x44 )
+	;font-atlas #0438 ADD2 LDA #00 SWP #0040 ;s-bowl ;tap-is JSR2
+	;font-atlas #0439 ADD2 LDA #00 SWP #0040 ;s-bowl ;tap-is JSR2
+	;font-atlas #033a ADD2 LDA #00 SWP #0044 ;s-bowl ;tap-is JSR2
+	( mono stem/serif repairs: 'E' 0x45 row 5 at 0x255 = 0x40 (1px stem),
+  'I' 0x49 row 4 at 0x294 = 0x38 (centered serif), 'i' 0x69 row 11 at
+  0x49b = 0x10 (crossbar gone), '1' 0x31 row 11 at 0x11b = 0x08 (no
+  base bar), 'o' 0x6f row 7 at 0x4f7 = 0x42 (straight walls) )
+	;font-atlas-mono #0255 ADD2 LDA #00 SWP #0040 ;s-capstem ;tap-is JSR2
+	;font-atlas-mono #0294 ADD2 LDA #00 SWP #0038 ;s-capstem ;tap-is JSR2
+	;font-atlas-mono #049b ADD2 LDA #00 SWP #0010 ;s-capstem ;tap-is JSR2
+	;font-atlas-mono #011b ADD2 LDA #00 SWP #0008 ;s-capstem ;tap-is JSR2
+	;font-atlas-mono #04f7 ADD2 LDA #00 SWP #0042 ;s-bowl ;tap-is JSR2
+	( nordic wall repairs: std ø realigned to the x-height band with
+  clean 1px walls, std Ø 0x6b0 row 5 = 0x42 (straight shoulders) )
+	;font-atlas #06b5 ADD2 LDA #00 SWP #0042 ;s-bowl ;tap-is JSR2
+
+	;tap-done JSR2
+BRK
+
+@s-solid "solid 20 "cell 20 "tile 00
+@s-h8 "H 20 "8x8 20 "row 20 "2 00
+@s-h16 "H 20 "16x24 00
+@s-i8 "mono 20 "serif 20 "I 00
+@s-i8-plain "plain 20 "stem 20 "I 00
+@s-l8 "mono 20 "serif 20 "l 00
+@s-l8-plain "plain 20 "stem 20 "l 00
+@s-bowl "bowl 20 "no 20 "left 20 "bump 00
+@s-capstem "cap 20 "stem 20 "faces 20 "forward 00
+@s-oe "o-slash 20 "nordic 20 "pin 00
+
+~../lib/tap.tal
+~volvelle-fonts.tal

@@ -1,0 +1,95 @@
+( SPDX-License-Identifier: EUPL-1.2 )
+( Smoke ROM — verifies the Volvelle browser host: Screen, Controller. )
+( Draws a header bar and a bouncing cursor; keys leave marker blobs. )
+
+|00 @System &vector $2 &expansion $2 &wst $1 &rst $1 &meta $2 &r $2 &g $2 &b $2 &debug $1 &state $1
+|10 @Console &vector $2 &read $5 &type $1 &write $1 &error $1
+|20 @Screen &vector $2 &width $2 &height $2 &auto $1 &pad $1 &x $2 &y $2 &addr $2 &pixel $1 &sprite $1
+|80 @Controller &vector $2 &button $1 &key $1
+
+|0000
+
+@frame ( -- ) $1
+@cursor-x ( -- ) $2
+@cursor-dir ( -- ) $1
+
+|0100
+	;meta #06 DEO2
+
+@on-reset ( -> )
+	( request 320x240, then trust whatever we read back )
+	#0140 .Screen/width DEO2
+	#00f0 .Screen/height DEO2
+	( default palette: 0 black, 1 light gray, 2 mid gray, 3 white )
+	#0c8f .System/r DEO2
+	#0c8f .System/g DEO2
+	#0c8f .System/b DEO2
+	( vectors )
+	;on-frame .Screen/vector DEO2
+	;on-key .Controller/vector DEO2
+	( header bar: fill y 0..8 across the screen, background color 1 )
+	#0000 .Screen/x DEO2
+	#0008 .Screen/y DEO2
+	#a1 .Screen/pixel DEO
+	( start cursor one cell in, moving right )
+	#0008 .cursor-x STZ2
+	#01 .cursor-dir STZ
+	#00 .frame STZ
+	BRK
+
+@on-frame ( -> )
+	( erase the previous cursor cell )
+	.cursor-x LDZ2 #00 draw-cursor
+	( bounce between the screen edges )
+	.cursor-dir LDZ ?&right
+		&left
+		.cursor-x LDZ2 #0008 SUB2 .cursor-x STZ2
+		.cursor-x LDZ2 ORA ?&store
+		( hit the left edge: turn around )
+		#01 .cursor-dir STZ
+		!&store
+	&right
+	.cursor-x LDZ2 #0008 ADD2 .cursor-x STZ2
+	.Screen/width DEI2 #0008 SUB2 .cursor-x LDZ2 GTH2 ?&store
+	( hit the right edge: turn around )
+	#00 .cursor-dir STZ
+	&store
+	.cursor-x LDZ2 #03 draw-cursor
+	.frame LDZ INC .frame STZ
+	BRK
+
+@on-key ( -> )
+	.Controller/key DEI .Controller/button DEI ORA ?&mark
+	BRK
+	&mark
+	.Controller/key DEI #00 SWP #001f AND2 #0008 MUL2 .Screen/x DEO2
+	.Screen/height DEI2 #0008 SUB2 .Screen/y DEO2
+	;marker .Screen/addr DEO2
+	#03 .Screen/sprite DEO
+	BRK
+
+@draw-cursor ( x* blend -- )
+	STH
+	;marker .Screen/addr DEO2
+	#0018 .Screen/y DEO2
+	.Screen/x DEO2
+	STHr .Screen/sprite DEO
+	JMP2r
+
+@marker ( -- )
+	3c 7e ff ff ff ff 7e 3c
+
+@appicon
+~appicon.tal
+
+@meta
+	00 ( version )
+	( one NUL-terminated block, newline-separated lines )
+	"Smoke 0a
+	"bergie 0a
+	"2025-11-28 0a
+	"Smoke 20 "ROM 20 "verifying 20 "the 20 "Volvelle 20 "browser 20 "host 00
+	03 ( fields )
+	56 0050 ( Varvara 80K )
+	57 0064 ( Volvelle platform 100K )
+	83 =appicon ( 24x24 2bpp chr icon )

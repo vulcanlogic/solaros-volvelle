@@ -1,0 +1,23 @@
+schema_version = 2
+type = "app"
+id = "volvelle"
+name = "Volvelle"
+version = "0.1.0"
+description = "The Volvelle shell: two Uxn virtual machines, the sys/ tree, Factotum, and E1 transports."
+target = "esp32s3"
+native_abi = 1
+lifecycle_abi = 2
+minimum_host_api_size = 24
+required_capabilities = ["psram", "gfx", "sd"]
+artifact = "volvelle.app.elf"
+file_extensions = ".rom"
+required_services = [
+    { name = "foreground", abi = 1, minimum_struct_size = 192 },
+    { name = "fs", abi = 1, minimum_struct_size = 80 },
+    { name = "application", abi = 1, minimum_struct_size = 148 },
+    { name = "memory", abi = 1, minimum_struct_size = 60 },
+    { name = "stream", abi = 1, minimum_struct_size = 96 },
+    { name = "stream.tcp", abi = 1, minimum_struct_size = 24 },
+]
+bundle_members = [{ id = "volvelle-spool", version = "0.1.0" }]
+dependencies = [{ id = "messaging-volvelle", version = "0.1.0" }]
