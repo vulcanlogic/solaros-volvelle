@@ -109,7 +109,11 @@ def build(package: str, firmware: Path, output: Path, cc: Path, jobs: int) -> No
         compiles = []
         for index, relative in enumerate(SOURCES[package]):
             obj = staging / f"{index}-{Path(relative).stem}.o"
-            compiles.append(([str(cc), *common, *includes, "-c",
+            # The vendored trees carry their own warning policy; only the
+            # glue compiles with -Wall -Wextra -Werror.
+            strict = relative.startswith("src/")
+            flags = common if strict else common[:2] + ["-w"]
+            compiles.append(([str(cc), *flags, *includes, "-c",
                               str(staging / relative), "-o", str(obj)], obj))
         pending = list(compiles)
         running = []

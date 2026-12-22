@@ -16,6 +16,7 @@
 
 #include "solar_os_native_client.h"
 #include "solar_os_native_app_abi.h"
+#include "solar_os_native_stream_abi.h"
 #include "solar_os_native_tcp_stream_abi.h"
 
 #include "uxn2_core.h"
@@ -47,6 +48,7 @@ static const solar_os_native_fs_api_v1_t *fs_service;
 static const solar_os_native_memory_api_v1_t *memory_service;
 static const solar_os_native_foreground_api_v1_t *foreground;
 static const solar_os_native_tcp_stream_api_v1_t *tcp;
+static const solar_os_native_stream_api_v1_t *streams;
 static const solar_os_plumb_service_v1_t *plumb;
 
 static volvelle_fs_t volume;
@@ -77,6 +79,7 @@ typedef struct {
 } e1_state_t;
 
 static e1_state_t e1;
+static solar_os_native_handle_t e1_stream_handle;
 
 static int
 e1_connect(void *ud, const char *request, Uint8 *code)
@@ -84,7 +87,7 @@ e1_connect(void *ud, const char *request, Uint8 *code)
 	(void)ud;
 	char host_name[128];
 	unsigned port = 0;
-	if(!tcp || !tcp->connect) {
+	if(!tcp || !tcp->connect || !streams || !streams->open) {
 		*code = 0xff;
 		return -1;
 	}
@@ -102,7 +105,10 @@ e1_connect(void *ud, const char *request, Uint8 *code)
 			return -1;
 		}
 	}
-	if(tcp->connect(E1_ENDPOINT_NAME, host_name, port) != SOLAR_OS_NATIVE_OK) {
+	if(tcp->connect(E1_ENDPOINT_NAME, host_name, port) != SOLAR_OS_NATIVE_OK ||
+		streams->open(E1_ENDPOINT_NAME, "volvelle", &(const solar_os_native_stream_options_v1_t){
+			.direction = SOLAR_OS_NATIVE_STREAM_DUPLEX, .timeout_ms = 0,
+		}, &e1_stream_handle) != SOLAR_OS_NATIVE_OK) {
 		/* Unresolvable hosts classify as 0x01 in the bounded connect
 		 * window (SD29); refusal and unreachability surface as 0x02 at
 		 * poll time. The runtime distinction between an immediate
@@ -110,6 +116,7 @@ e1_connect(void *ud, const char *request, Uint8 *code)
 		*code = 0x01;
 		return -1;
 	}
+	e1.handle = (int)e1_stream_handle;
 	e1.connecting = true;
 	e1.code = 0x02;
 	e1.live = 0;
@@ -123,8 +130,8 @@ e1_write(void *ud, int handle, Uint8 byte)
 	(void)ud;
 	(void)handle;
 	size_t written = 0;
-	if(!tcp || e1.handle < 0 || !e1.live) return -1;
-	if(tcp->write((solar_os_native_handle_t)e1.handle, &byte, 1, 0, &written) !=
+	if(!streams || e1.handle < 0 || !e1.live) return -1;
+	if(streams->write(e1_stream_handle, &byte, 1, 0, &written) !=
 		SOLAR_OS_NATIVE_OK || written != 1)
 		return -1;
 	return 0;
@@ -135,9 +142,10 @@ e1_close(void *ud, int handle)
 {
 	(void)ud;
 	(void)handle;
-	if(tcp && e1.handle >= 0) {
-		(void)tcp->close((solar_os_native_handle_t)e1.handle);
+	if(streams && e1.handle >= 0) {
+		(void)streams->close(e1_stream_handle);
 		e1.handle = -1;
+		e1_stream_handle = 0;
 	}
 	e1.live = 0;
 	e1.connecting = false;
@@ -185,10 +193,10 @@ e1_step(void)
 		e1.code = 0x00;
 		console_stream_event();
 	}
-	if(e1.live && tcp->valid && tcp->valid((solar_os_native_handle_t)e1.handle)) {
+	if(e1.live && streams->valid(e1_stream_handle)) {
 		uint8_t buffer[64];
 		size_t size = 0;
-		while(tcp->read((solar_os_native_handle_t)e1.handle, buffer,
+		while(streams->read(e1_stream_handle, buffer,
 			sizeof(buffer), 0, &size) == SOLAR_OS_NATIVE_OK && size) {
 			for(size_t i = 0; i < size; ++i) console_stream_byte(buffer[i]);
 			if(size < sizeof(buffer)) break;
@@ -277,23 +285,21 @@ static const UxnSynthetic synthetic_fs = {
  * Varvara rendering (DEFAULT). The 2bpp packed frame goes through the
  * canvas path of the uxn module pattern. */
 
-static void
-screen_palette_rgb(const Uint8 *colors)
-{
-	for(unsigned i = 0; i < 4; ++i) {
-		const uint8_t r = (uint8_t)(colors[i * 3] * 17u);
-		const uint8_t g = (uint8_t)(colors[i * 3 + 1] * 17u);
-		const uint8_t b = (uint8_t)(colors[i * 3 + 2] * 17u);
-		screen_palette_rgb565[i] = (uint16_t)(((r & 0xf8u) << 8) |
-			((g & 0xfcu) << 3) | (b >> 3));
-	}
-}
 
 static void
 screen_present(void)
 {
 	if(!foreground || !screen_pixels || !screen_reqdraw) return;
 	if(!video_open_done) {
+		/* The module-derived RGB565 palette, mapped from the core's
+		 * expanded System palette at open time. */
+		for(unsigned i = 0; i < 4; ++i) {
+			const uint8_t r = (uint8_t)((screen_palette[i] >> 16) & 0xffu);
+			const uint8_t g = (uint8_t)((screen_palette[i] >> 8) & 0xffu);
+			const uint8_t b = (uint8_t)(screen_palette[i] & 0xffu);
+			screen_palette_rgb565[i] = (uint16_t)(((r & 0xf8u) << 8) |
+				((g & 0xfcu) << 3) | (b >> 3));
+		}
 		if(foreground->video_open((uint16_t)screen_width, (uint16_t)screen_height,
 			screen_palette_rgb565, 60) != SOLAR_OS_NATIVE_OK)
 			return;
@@ -452,6 +458,8 @@ main(int argc, char **argv)
 	}
 	tcp = solar_os_native_tcp_stream_get(host->get_service,
 		SOLAR_OS_NATIVE_THROUGH(solar_os_native_tcp_stream_api_v1_t, remove));
+	streams = solar_os_native_stream_get(host->get_service,
+		SOLAR_OS_NATIVE_THROUGH(solar_os_native_stream_api_v1_t, close));
 
 	if(argc < 2) {
 		static const char usage[] = "usage: volvelle [file.rom] [args..]\n";

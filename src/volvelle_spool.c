@@ -19,6 +19,7 @@
 #include "solar_os_native_time_abi.h"
 #include "solar_os_native_memory_abi.h"
 #include "solar_os_native_thread_abi.h"
+#include "solar_os_native_stream_abi.h"
 #include "solar_os_native_tcp_stream_abi.h"
 #include "solar_os_native_inbox_abi.h"
 
@@ -33,6 +34,7 @@ static const solar_os_native_power_api_v1_t *power;
 static const solar_os_native_time_api_v1_t *time_api;
 static const solar_os_native_jobs_api_v1_t *jobs;
 static const solar_os_native_tcp_stream_api_v1_t *tcp;
+static const solar_os_native_stream_api_v1_t *streams;
 static const solar_os_native_inbox_api_v1_t *inbox;
 static const solar_os_native_memory_api_v1_t *memory_service;
 
@@ -175,6 +177,8 @@ app_main(int argc, char **argv)
 		SOLAR_OS_NATIVE_THROUGH(solar_os_native_jobs_api_v1_t, note_resource));
 	tcp = solar_os_native_tcp_stream_get(host->get_service,
 		SOLAR_OS_NATIVE_THROUGH(solar_os_native_tcp_stream_api_v1_t, remove));
+	streams = solar_os_native_stream_get(host->get_service,
+		SOLAR_OS_NATIVE_THROUGH(solar_os_native_stream_api_v1_t, close));
 	memory_service = solar_os_native_memory_get(host->get_service,
 		SOLAR_OS_NATIVE_THROUGH(solar_os_native_memory_api_v1_t, realloc_class));
 	/* The inbox service is optional: without it, arrivals surface only

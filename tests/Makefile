@@ -4,7 +4,8 @@ CFLAGS ?= -std=c11 -O2 -Wall -Wextra -Werror
 SOLAROS_FIRMWARE_PROJECT_DIR ?= ../../solar_os
 FW_INCLUDE := $(SOLAROS_FIRMWARE_PROJECT_DIR)/include
 SRC := ../src
-TESTS := hal_test grammar_test plumb_test fs_test
+CORE := ../vendor/volvelle/host/core
+TESTS := hal_test grammar_test plumb_test fs_test app_test
 
 .PHONY: all test clean
 
@@ -27,6 +28,16 @@ test: all
 	./grammar_test
 	./plumb_test
 	./fs_test
+	./app_test
 
 clean:
 	rm -f $(TESTS)
+
+app_test: app_test.c $(SRC)/volvelle_app.c $(SRC)/volvelle_fs.c $(SRC)/volvelle_hal.c $(SRC)/volvelle_plumb.c $(SRC)/volvelle_shared.c $(CORE)/uxn2_core.c
+	$(CC) $(CPPFLAGS) -I$(SRC) -I$(CORE) -idirafter "$(FW_INCLUDE)" -std=c11 -O2 -Wall -Wextra -Werror -c $< -o $@.test.o
+	$(CC) -std=c11 -O2 -I$(SRC) -I$(CORE) -idirafter "$(FW_INCLUDE)" -w -c $(SRC)/volvelle_fs.c -o $@.fs.o
+	$(CC) -std=c11 -O2 -I$(SRC) -I$(CORE) -idirafter "$(FW_INCLUDE)" -w -c $(SRC)/volvelle_hal.c -o $@.hal.o
+	$(CC) -std=c11 -O2 -I$(SRC) -I$(CORE) -idirafter "$(FW_INCLUDE)" -w -c $(SRC)/volvelle_plumb.c -o $@.plumb.o
+	$(CC) -std=c11 -O2 -I$(SRC) -I$(CORE) -idirafter "$(FW_INCLUDE)" -w -c $(SRC)/volvelle_shared.c -o $@.shared.o
+	$(CC) -std=c11 -O2 -I$(SRC) -I$(CORE) -idirafter "$(FW_INCLUDE)" -w -DVOLVELLE_NO_AUDIO -c $(CORE)/uxn2_core.c -o $@.core.o
+	$(CC) $@.test.o $@.fs.o $@.hal.o $@.plumb.o $@.shared.o $@.core.o -o $@
