@@ -7,7 +7,7 @@ FW_INCLUDE := $(SOLAROS_FIRMWARE_PROJECT_DIR)/include
 SRC := ../src
 CORE := ../vendor/volvelle/host/core
 HOSTDIR := ../vendor/volvelle/host
-TESTS := hal_test grammar_test plumb_test fs_test app_test
+TESTS := hal_test grammar_test plumb_test fs_test env_test app_test
 
 .PHONY: all test clean
 
@@ -30,17 +30,19 @@ test: clean all
 	./grammar_test
 	./plumb_test
 	./fs_test
+	./env_test
 	./app_test
 
 clean:
 	rm -f $(TESTS) $(TESTS:=.*.o) $(TESTS:=.o)
 
-app_test: app_test.c $(SRC)/volvelle_app.c $(SRC)/volvelle_fs.c $(SRC)/volvelle_hal.c $(SRC)/volvelle_plumb.c $(SRC)/volvelle_shared.c $(SRC)/volvelle_screen.c $(HOSTDIR)/status_vm.c $(CORE)/uxn2_core.c
+app_test: app_test.c $(SRC)/volvelle_app.c $(SRC)/volvelle_fs.c $(SRC)/volvelle_hal.c $(SRC)/volvelle_plumb.c $(SRC)/volvelle_shared.c $(SRC)/volvelle_screen.c $(SRC)/volvelle_env.c $(HOSTDIR)/status_vm.c $(CORE)/uxn2_core.c
 	$(CC) $(CPPFLAGS) -I$(SRC) -I$(CORE) -idirafter "$(FW_INCLUDE)" -I$(HOSTDIR) -std=c11 -O2 -Wall -Wextra -Werror -D_DEFAULT_SOURCE -c $< -o $@.test.o
 	$(CC) -std=c11 -O2 -I$(SRC) -I$(CORE) -idirafter "$(FW_INCLUDE)" -w -c $(SRC)/volvelle_fs.c -o $@.fs.o
 	$(CC) -std=c11 -O2 -I$(SRC) -I$(CORE) -idirafter "$(FW_INCLUDE)" -w -c $(SRC)/volvelle_hal.c -o $@.hal.o
 	$(CC) -std=c11 -O2 -I$(SRC) -I$(CORE) -idirafter "$(FW_INCLUDE)" -w -c $(SRC)/volvelle_plumb.c -o $@.plumb.o
 	$(CC) -std=c11 -O2 -I$(SRC) -I$(CORE) -idirafter "$(FW_INCLUDE)" -w -c $(SRC)/volvelle_shared.c -o $@.shared.o
+	$(CC) -std=c11 -O2 -I$(SRC) -I$(CORE) -idirafter "$(FW_INCLUDE)" -w -c $(SRC)/volvelle_env.c -o $@.env.o
 	$(CC) -std=c11 -O2 -I$(SRC) -I$(CORE) -idirafter "$(FW_INCLUDE)" -w -I$(SRC) -I$(HOSTDIR) -I$(CORE) -idirafter "$(FW_INCLUDE)" -c $(SRC)/volvelle_screen.c -o $@.screen.o
 	$(CC) -std=c11 -O2 -I$(SRC) -I$(CORE) -idirafter "$(FW_INCLUDE)" -w -DVOLVELLE_NO_AUDIO -c $(CORE)/uxn2_core.c -o $@.core.o
 	$(CC) -std=c11 -O2 -I$(SRC) -I$(CORE) -idirafter "$(FW_INCLUDE)" -DVOLVELLE_INSTANCE_PREFIX=st_ -DVOLVELLE_NO_AUDIO -Dscreen_wmar2=st_screen_wmar2 -Dscreen_hmar2=st_screen_hmar2 -Ddatetime_seconds=st_datetime_seconds -w -c $(CORE)/uxn2_core.c -o $@.core-st.o
@@ -48,4 +50,7 @@ app_test: app_test.c $(SRC)/volvelle_app.c $(SRC)/volvelle_fs.c $(SRC)/volvelle_
 	$(CC) -std=c11 -O2 -I$(SRC) -I$(HOSTDIR) -I$(CORE) -idirafter "$(FW_INCLUDE)" -D_DEFAULT_SOURCE -w -c $(HOSTDIR)/rom_meta.c -o $@.meta.o
 	$(CC) -std=c11 -O2 -I$(SRC) -I$(HOSTDIR) -I$(CORE) -idirafter "$(FW_INCLUDE)" -D_DEFAULT_SOURCE -w -c $(HOSTDIR)/context.c -o $@.context.o
 	$(CC) -std=c11 -O2 -I$(SRC) -I$(CORE) -idirafter "$(FW_INCLUDE)" -DVOLVELLE_INSTANCE_PREFIX=st_ -DVOLVELLE_NO_AUDIO -Dscreen_wmar2=st_screen_wmar2 -Dscreen_hmar2=st_screen_hmar2 -Ddatetime_seconds=st_datetime_seconds -w -c $(SRC)/volvelle_strip.c -o $@.strip.o
-	$(CC) $@.test.o $@.fs.o $@.hal.o $@.plumb.o $@.shared.o $@.screen.o $@.statusvm.o $@.core.o $@.core-st.o $@.meta.o $@.context.o $@.strip.o -o $@
+	$(CC) $@.test.o $@.fs.o $@.hal.o $@.plumb.o $@.shared.o $@.screen.o $@.statusvm.o $@.core.o $@.core-st.o $@.meta.o $@.context.o $@.strip.o $@.env.o -o $@
+
+env_test: env_test.c $(SRC)/volvelle_env.c $(SRC)/volvelle_env.h
+	$(CC) $(CPPFLAGS) $(CFLAGS) -I$(SRC) -idirafter "$(FW_INCLUDE)" $< ../src/volvelle_env.c -o $@

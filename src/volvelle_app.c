@@ -30,6 +30,8 @@
 #include "volvelle_solaros.h"
 #include "rom_meta.h"
 #include "context.h"
+#include "solar_os_native_sensors_abi.h"
+#include "volvelle_env.h"
 
 SOLAR_OS_NATIVE_APP_MANIFEST = {
 	.magic = SOLAR_OS_NATIVE_APP_MANIFEST_MAGIC,
@@ -56,6 +58,9 @@ static const solar_os_native_foreground_api_v1_t *foreground;
 static const solar_os_native_tcp_stream_api_v1_t *tcp;
 static const solar_os_native_stream_api_v1_t *streams;
 static const solar_os_plumb_service_v1_t *plumb;
+static const solar_os_native_sensors_api_v1_t *sensors;
+static const solar_os_native_power_api_v1_t *power;
+static bool context_moving;
 
 static volvelle_fs_t volume;
 static uint8_t held_buttons, delivered_buttons;
@@ -325,6 +330,7 @@ sys_state_refresh(void)
 }
 
 void strip_set_file_root(const char *root);
+static void context_env_refresh(void);
 static void open_deliver(void);
 static bool shell_home(void);
 static bool materialize_rom(const volvelle_embedded_rom_t *rom, char *out, size_t capacity);
@@ -564,6 +570,148 @@ materialize_rom(const volvelle_embedded_rom_t *rom, char *out, size_t capacity)
 /* The first-party set for the grant rules (§5): until ROM provenance
  * and signing land, first-party means shipped in the platform index —
  * the launcher plus the installed apps (the recorded deviation). */
+/* The env array the posture render consumes; held between the refresh
+ * and the next context_mount (the render borrows it for the call). */
+static const char *context_env[9];
+static size_t context_env_n;
+
+static void
+context_env_hold(const char *const *env, size_t count)
+{
+	size_t i;
+	for(i = 0; i < count && i < 8; ++i) context_env[i] = env[i];
+	context_env_n = count;
+	for(; i < 9; ++i) context_env[i] = NULL;
+}
+
+/* Reads the SolarOS observation services into the context env lines
+ * (context.md §2): power posture from the power service, motion state
+ * from the IMU, grid from the GNSS fix, temperature and humidity from
+ * the environment sensor, and the link profile from the custody
+ * engine's spool/ctl. Every feed is optional: absent services leave
+ * the keys out, and absent lines mean unknown (§4). */
+static void
+context_env_refresh(void)
+{
+	char lines[8][64];
+	size_t line_n = 0;
+	const char *env[8] = { 0 };
+	char grid[8];
+	char value[32];
+	char spool_ctl[SOLAR_OS_NATIVE_FS_PATH_MAX + 1];
+	char bytes[512];
+	size_t size = 0;
+
+	/* power posture: the SolarOS profile name, honest as-is */
+	{
+		solar_os_native_power_status_v1_t status;
+		const char *posture = NULL;
+		if(power && power->status(&status) == SOLAR_OS_NATIVE_OK) {
+			switch(status.effective_profile) {
+			case SOLAR_OS_NATIVE_POWER_PERFORMANCE: posture = "performance"; break;
+			case SOLAR_OS_NATIVE_POWER_BALANCED: posture = "balanced"; break;
+			case SOLAR_OS_NATIVE_POWER_BATTERY: posture = "battery"; break;
+			default: posture = "lowpower"; break;
+			}
+		}
+		if(posture && volvelle_env_line("power", posture, lines[line_n],
+			sizeof(lines[line_n]))) {
+			env[line_n] = lines[line_n];
+			line_n++;
+		}
+	}
+
+	/* motion state: the IMU with hysteresis */
+	if(sensors && sensors->imu) {
+		solar_os_native_imu_sample_v1_t sample;
+		if(sensors->imu(NULL, 0, &sample) == SOLAR_OS_NATIVE_OK &&
+			(sample.valid & SOLAR_OS_IMU_CAP_ACCELERATION)) {
+			const char *motion = volvelle_motion_classify(sample.acceleration_m_s2,
+				context_moving);
+			context_moving = strcmp(motion, VOLVELLE_MOTION_MOVING) == 0;
+			if(volvelle_env_line("motion", motion, lines[line_n],
+				sizeof(lines[line_n]))) {
+				env[line_n] = lines[line_n];
+				line_n++;
+			}
+		}
+	}
+
+	/* link profile: the custody engine's spool/ctl ndb */
+	if(fs_service && fs_service->resolve(volume.workspace, "spool/ctl",
+		spool_ctl, sizeof(spool_ctl)) == SOLAR_OS_NATIVE_OK &&
+		fs_service->read(spool_ctl, bytes, sizeof(bytes) - 1, &size) ==
+		SOLAR_OS_NATIVE_OK && size) {
+		char *cursor = bytes;
+		bytes[size < sizeof(bytes) - 1 ? size : sizeof(bytes) - 1] = '\0';
+		while(cursor && *cursor && line_n < 7) {
+			char *nl = strchr(cursor, '\n');
+			if(strncmp(cursor, "link=", 5) == 0) {
+				const size_t len = (nl ? (size_t)(nl - cursor) : strlen(cursor)) - 1;
+				if(len > 5 && len < sizeof(value)) {
+					memcpy(value, cursor + 5, len - 5);
+					value[len - 5] = '\0';
+					if(volvelle_env_line("link", value, lines[line_n],
+						sizeof(lines[line_n]))) {
+						env[line_n] = lines[line_n];
+						line_n++;
+					}
+				}
+				break;
+			}
+			cursor = nl ? nl + 1 : NULL;
+		}
+	}
+
+	/* The posture view renders the env lines after the time bucket and
+	 * the watch; context_mount drives the mount. */
+	context_env_hold(env, line_n);
+
+	/* The space view: the grid and the environment sensor, written as
+	 * real files (absent lines mean unknown; context.md §4). */
+	{
+		char sys_dir[SOLAR_OS_NATIVE_FS_PATH_MAX + 1];
+		char space_path[SOLAR_OS_NATIVE_FS_PATH_MAX + 1];
+		char body[256];
+		size_t at = 0;
+		int written;
+		if(!fs_service || fs_service->resolve(volume.workspace, "sys", sys_dir,
+			sizeof(sys_dir)) != SOLAR_OS_NATIVE_OK)
+			return;
+		if(fs_service->resolve(sys_dir, "context/space", space_path,
+			sizeof(space_path)) != SOLAR_OS_NATIVE_OK)
+			return;
+		if(sensors && sensors->gnss_fix) {
+			solar_os_native_gnss_fix_v1_t fix;
+			if(sensors->gnss_fix(NULL, 0, &fix) == SOLAR_OS_NATIVE_OK &&
+				fix.valid &&
+				volvelle_grid_maidenhead(fix.latitude_deg_e7,
+					fix.longitude_deg_e7, grid, sizeof(grid)))
+				at += (size_t)snprintf(body + at, sizeof(body) - at,
+					"grid:%s\n", grid);
+		}
+		if(sensors && sensors->environment) {
+			solar_os_native_environment_v1_t sample;
+			if(sensors->environment(NULL, 0, &sample) == SOLAR_OS_NATIVE_OK &&
+				sample.temperature_c != 0.0f) {
+				written = snprintf(value, sizeof(value), "%.1f",
+					sample.temperature_c);
+				if(written > 0)
+					at += (size_t)snprintf(body + at, sizeof(body) - at,
+						"temperature_c:%s\n", value);
+			}
+			if(sample.humidity_percent != 0.0f) {
+				written = snprintf(value, sizeof(value), "%.0f",
+					sample.humidity_percent);
+				if(written > 0)
+					at += (size_t)snprintf(body + at, sizeof(body) - at,
+						"humidity_percent:%s\n", value);
+			}
+		}
+		if(at) (void)fs_service->write(space_path, body, at, false);
+	}
+}
+
 static void
 context_mount(void)
 {
@@ -575,7 +723,8 @@ context_mount(void)
 		return;
 	cx_load_ignore(&context, sys_dir);
 	cx_mount_views(&context, sys_dir,
-		cx_grants_for(current_ctx, first_party, 2), NULL);
+		cx_grants_for(current_ctx, first_party, 2),
+		context_env);
 	context.dirty = 0; /* the next capture re-mounts (event-driven) */
 }
 
@@ -920,6 +1069,8 @@ main(int argc, char **argv)
 		host->write_utf8(message, sizeof(message) - 1U);
 		return 1;
 	}
+	sensors = solar_os_native_sensors_get(host->get_service,
+		SOLAR_OS_NATIVE_THROUGH(solar_os_native_sensors_api_v1_t, gnss_status));
 	/* Optional services: plumb (the dispatcher branch), inbox. Their
 	 * absence degrades through the E5 vocabulary, never a failure. */
 	{
@@ -1049,6 +1200,7 @@ main(int argc, char **argv)
 			static uint32_t next_clock_us;
 			const uint64_t now = foreground->time_us();
 			if(now >= next_clock_us) {
+				context_env_refresh();
 				open_deliver();
 				sys_state_refresh();
 				context_mount();
