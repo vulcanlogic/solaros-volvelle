@@ -8,3 +8,4 @@ tests/grammar_test
 tests/app_test
 tests/fs_test
 .DS_Store
+vendor/volvelle/uxnasm/uxnasm
