@@ -314,6 +314,7 @@ test_main(void)
 	/* Install one app for the launcher index: apps/smoke/smoke.rom.
 	 * The smoke fixture doubles as the installed utility. */
 	{
+		bool app_installed = false;
 		const char *smoke = getenv("VOLVELLE_SMOKE_ROM");
 		if(smoke) {
 			assert(mkdir("volvelle/apps", 0755) == 0 || errno == EEXIST);
@@ -327,25 +328,27 @@ test_main(void)
 			int c;
 			while((c = fgetc(in)) != EOF) fputc(c, out);
 			fclose(in), fclose(out);
+			app_installed = true;
 		}
-	}
 
-	/* Full-shell mode with no ROM argument: the strip and the launcher
-	 * boot from the adapter's embedded table and the loop runs to the
-	 * bounded close. The launcher index materializes; the launch
-	 * contract drives the VM #2 swap. */
-	{
-		char *no_args[1] = {(char *)"volvelle"};
-		stub_loops = 0, stub_stop = false, stub_exit_code = -1;
-		assert(volvelle_entry(1, no_args) == 0);
-		assert(stub_exit_code == 0);
-		/* The launcher index was written with the installed app. */
-		FILE *txt = fopen("volvelle/apps.txt", "r");
-		char line[32];
-		assert(txt != NULL);
-		assert(fgets(line, sizeof(line), txt) != NULL);
-		assert(strcmp(line, "smoke\n") == 0);
-		fclose(txt);
+		/* Full-shell mode with no ROM argument: the strip and the
+		 * launcher boot from the adapter's embedded table and the
+		 * loop runs to the bounded close. The launcher index
+		 * materializes; the launch contract drives the VM #2 swap. */
+		{
+			char *no_args[1] = {(char *)"volvelle"};
+			stub_loops = 0, stub_stop = false, stub_exit_code = -1;
+			assert(volvelle_entry(1, no_args) == 0);
+			assert(stub_exit_code == 0);
+			/* The launcher index was written with the installed app. */
+			FILE *txt = fopen("volvelle/apps.txt", "r");
+			char line[32];
+			assert(txt != NULL);
+			const bool listed = fgets(line, sizeof(line), txt) != NULL &&
+				strcmp(line, "smoke\n") == 0;
+			fclose(txt);
+			assert(listed == app_installed);
+		}
 	}
 	/* The BRK ROM boots, the event loop runs to the bounded close, and
 	 * the module reports the exit byte (0). */

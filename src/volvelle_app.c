@@ -525,7 +525,7 @@ apps_index_write(void)
 		if(count < 16) break;
 	}
 	char path[SOLAR_OS_NATIVE_FS_PATH_MAX + 1];
-	if(txt_len && fs_service->resolve(volume.workspace, "apps.txt", path,
+	if(fs_service->resolve(volume.workspace, "apps.txt", path,
 		sizeof(path)) == SOLAR_OS_NATIVE_OK)
 		(void)fs_service->write(path, txt, txt_len, false);
 	if(meta_len && fs_service->resolve(volume.workspace, "apps.meta", path,
