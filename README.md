@@ -93,7 +93,8 @@ Tests run on the host before device bring-up:
 1. Change into `tests/`.
 2. Run `make test`.
 
-The suite asserts the HAL key mapping, the path sandbox, the plumb
+The suite asserts the app adapter (a test ROM boots and the event loop runs
+to a bounded close), the HAL key mapping, the path sandbox, the plumb
 re-serialization grammar, and the spool message grammar against the public
 headers of the sibling firmware checkout.
 

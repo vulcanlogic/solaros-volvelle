@@ -31,7 +31,7 @@ test: all
 	./app_test
 
 clean:
-	rm -f $(TESTS)
+	rm -f $(TESTS) $(TESTS:=.*.o) $(TESTS:=.o)
 
 app_test: app_test.c $(SRC)/volvelle_app.c $(SRC)/volvelle_fs.c $(SRC)/volvelle_hal.c $(SRC)/volvelle_plumb.c $(SRC)/volvelle_shared.c $(CORE)/uxn2_core.c
 	$(CC) $(CPPFLAGS) -I$(SRC) -I$(CORE) -idirafter "$(FW_INCLUDE)" -std=c11 -O2 -Wall -Wextra -Werror -c $< -o $@.test.o

@@ -6,3 +6,4 @@ tests/plumb_test
 tests/spool_test
 tests/grammar_test
 .DS_Store
+tests/*.test.o
