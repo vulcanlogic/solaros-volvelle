@@ -34,10 +34,17 @@ The host adapter test in `tests/` covers the same shape on the host today. The c
 - **Read-session pinning.** The `fs` table has no stream primitive. The module emulates the pin with a stat identity check per chunk. A file replaced without size or mtime movement can slip past the check. This is narrower than the spec guarantee and is recorded.
 - **Coexistence flash cost.** The `uxn` module and this module carry separate copies of a Uxn core. The cost is flash only. Runtime coexistence is gated by the radio-claim and opener-precedence rules.
 
+## Continuous integration
+
+The CI workflow runs the host tests and the static checks on every push and pull request. It checks out the upstream firmware headers shallowly and passes the path through `SOLAROS_FIRMWARE_PROJECT_DIR`.
+
+The device-build job lands with the release planning: it needs the ESP32-S3 toolchain in CI and a matching firmware environment, and it decides how the artifacts reach a signed catalog.
+
 ## Open items
 
 These decisions belong to the user. Do not act on them unilaterally:
 
+- The release flow: versioning, changelog, artifact publication, and the signed catalog. This needs planning before any release job enters the CI workflow.
 - The T-Deck Max board profile upstream in SolarOS.
 - The `.rom` opener precedence when both the `uxn` module and `volvelle` are installed.
 - The signed-catalog entry for the module family.
