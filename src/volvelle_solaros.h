@@ -1,0 +1,52 @@
+/* SPDX-License-Identifier: EUPL-1.2 */
+/* volvelle_solaros.h — shared constants for the Volvelle SolarOS modules:
+ * the data-root layout (docs/platform_solaros.md "Storage layout"), the
+ * slug grammar, and the spool message bounds (utility.md §7.6). The
+ * three packages compile this header; only the app links the host layer.
+ */
+#ifndef VOLVELLE_SOLAROS_H
+#define VOLVELLE_SOLAROS_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+/* The data root lives on the default volume; the fs service resolves it,
+ * so the module never hardcodes a mount path. */
+#define VOLVELLE_DATA_ROOT_RELATIVE "volvelle"
+#define VOLVELLE_APPS_SUBDIR "apps"
+#define VOLVELLE_SYS_SUBDIR "sys"
+#define VOLVELLE_SPOOL_SUBDIR "spool"
+/* The host-owned store is pinned to internal flash regardless of the
+ * default volume: keyring, RNS identity, provenance grants. */
+#define VOLVELLE_HOST_STORE "/flash/volvelle/host"
+
+/* The slug grammar shared with plumb target names and the install
+ * convenience (SPEC.md §6.4). */
+bool volvelle_slug_valid(const char *slug);
+
+/* Spool message grammar (utility.md §7.6): eight-digit counter filenames
+ * with a .msg suffix, per-route and per-direction counters persisted by
+ * the host in the .seq dotfile. */
+#define VOLVELLE_SPOOL_SEQ_DIGITS 8
+#define VOLVELLE_SPOOL_MESSAGE_MAX 2048
+#define VOLVELLE_SPOOL_PENDING_MAX 32
+#define VOLVELLE_SPOOL_HEADER_MAX 32
+#define VOLVELLE_SPOOL_VALUE_MAX 255
+
+/* Formats the eight-digit counter filename. Returns false when seq
+ * exceeds the eight-digit space. */
+bool volvelle_spool_seq_name(uint32_t seq, char *out, size_t capacity);
+
+/* Validates one spool message: `key: value` headers (tolerant of the
+ * space after the colon), one blank line, a flat body, and the final
+ * `--end--` line, within the 2048-byte bound. Returns false for a
+ * truncated body, a missing terminator, or an oversized message; the
+ * consumer rejects and deletes such a file, never retries it. */
+bool volvelle_spool_message_complete(const char *bytes, size_t length);
+
+/* Lexical path containment: candidate stays inside root. Both are
+ * normalized absolute paths; ".." beyond the root fails. */
+bool volvelle_path_contains(const char *root, const char *candidate);
+
+#endif
