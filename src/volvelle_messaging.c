@@ -32,7 +32,7 @@ static const solar_os_native_message_provider_api_v1_t *provider_service;
  * projection from the spool directories through the same filesystem
  * interface, no IPC. The operations callbacks (create, configure,
  * connect, and the projection path) land with the vendored engine set. */
-static const solar_os_native_message_class_v1_t volvelle_class = {
+static solar_os_native_message_class_v1_t volvelle_class = {
 	.name = VOLVELLE_PROVIDER_CLASS,
 	.capabilities = 0,
 	.connection_oriented = false,

@@ -84,6 +84,13 @@ stub_read_key(solar_os_native_foreground_key_v1_t *key, bool *available)
 	return SOLAR_OS_NATIVE_OK;
 }
 
+static int
+stub_video_dimensions(uint16_t *width, uint16_t *height)
+{
+	*width = 320, *height = 240;
+	return SOLAR_OS_NATIVE_OK;
+}
+
 static uint64_t
 stub_time_us(void)
 {
@@ -125,8 +132,10 @@ stub_cooperate(void)
 static int
 stub_resolve(const char *cwd, const char *argument, char *path, size_t capacity)
 {
+	if(argument[0] == '/')
+		return snprintf(path, capacity, "%s", argument) < 0
+			? SOLAR_OS_NATIVE_ERROR_NO_MEMORY : SOLAR_OS_NATIVE_OK;
 	if(!cwd || !*cwd) cwd = ".";
-	if(argument[0] == '/') argument++;
 	return snprintf(path, capacity, "%s/%s", cwd, argument) < 0
 		? SOLAR_OS_NATIVE_ERROR_NO_MEMORY : SOLAR_OS_NATIVE_OK;
 }
@@ -168,6 +177,7 @@ test_main(void)
 		.video_open = stub_video_open,
 		.present = stub_present,
 		.read_key = stub_read_key,
+		.video_dimensions = stub_video_dimensions,
 		.set_exit_code = stub_set_exit_code,
 		.stop_requested = stub_stop_requested,
 		.suspend_requested = stub_suspend_requested,
@@ -190,7 +200,9 @@ test_main(void)
 	stub_fs = &fs_table;
 	stub_memory = &memory_table;
 
-	/* A scratch data root: <cwd>/volvelle with a two-byte BRK ROM. */
+	/* A scratch data root: <cwd>/volvelle with a two-byte BRK ROM, and
+	 * the assembled smoke fixture beside it when the repository carries
+	 * one (the corpus ROM runs unchanged; AgentTest installs there). */
 	char root[] = "/tmp/volvelle-app-test.XXXXXX";
 	assert(mkdtemp(root) != NULL);
 	assert(chdir(root) == 0);
@@ -201,6 +213,8 @@ test_main(void)
 		fputc(0x00, rom), fputc(0x00, rom);
 		fclose(rom);
 	}
+	const char *smoke = getenv("VOLVELLE_SMOKE_ROM");
+
 	/* usage without a ROM argument */
 	{
 		char *no_args[1] = {(char *)"volvelle"};
@@ -216,7 +230,15 @@ test_main(void)
 	assert(stub_exit_code == 0);
 	assert(stub_loops > 0);
 
-	(void)stub_video_width, (void)stub_video_height, (void)stub_presented;
+	if(smoke) {
+		char *smoke_args[2] = {(char *)"volvelle", (char *)smoke};
+		stub_loops = 0, stub_stop = false, stub_exit_code = -1;
+		stub_presented = 0;
+		assert(volvelle_entry(2, smoke_args) == 0);
+		assert(stub_presented > 0);
+		printf("app_test: smoke ROM presented %u frames\n", stub_presented);
+	}
+	(void)stub_video_width, (void)stub_video_height;
 	printf("app_test: adapter ok\n");
 	return 0;
 }

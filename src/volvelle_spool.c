@@ -10,18 +10,12 @@
  * custody, the radio claims, the TCP propagation windows, and the
  * messaging projection land with the vendored C++ engine set; the
  * package README records what is missing. */
+#include <stdio.h>
 #include <string.h>
 
+#include "solar_os_native_client.h"
 #include "solar_os_native_job_abi.h"
 #include "solar_os_native_jobs_abi.h"
-#include "solar_os_native_fs_abi.h"
-#include "solar_os_native_power_abi.h"
-#include "solar_os_native_time_abi.h"
-#include "solar_os_native_memory_abi.h"
-#include "solar_os_native_thread_abi.h"
-#include "solar_os_native_stream_abi.h"
-#include "solar_os_native_tcp_stream_abi.h"
-#include "solar_os_native_inbox_abi.h"
 
 #include "volvelle_fs.h"
 #include "volvelle_solaros.h"

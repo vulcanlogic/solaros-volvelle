@@ -12,6 +12,7 @@
  * strip VM, Factotum, the context engine, and the portable host layer's
  * cadence port are the next bring-up slices; see the README.
  */
+#include <stdio.h>
 #include <string.h>
 
 #include "solar_os_native_client.h"
@@ -289,7 +290,7 @@ static const UxnSynthetic synthetic_fs = {
 static void
 screen_present(void)
 {
-	if(!foreground || !screen_pixels || !screen_reqdraw) return;
+	if(!foreground || !screen_pixels) return;
 	if(!video_open_done) {
 		/* The module-derived RGB565 palette, mapped from the core's
 		 * expanded System palette at open time. */
@@ -493,6 +494,15 @@ main(int argc, char **argv)
 			core_set_file_root(rom_path);
 		}
 	}
+	/* Report the host display surface before the VM boots, so GUI
+	 * ROMs that probe .Screen/width at reset lay out to it (the uxn
+	 * module pattern; video_dimensions feeds tier selection). */
+	{
+		uint16_t w = 0, h = 0;
+		if(foreground->video_dimensions && foreground->video_dimensions(&w, &h) ==
+			SOLAR_OS_NATIVE_OK && w && h)
+			screen_resize(w, h);
+	}
 	if(!system_boot(booted_rom, argc > 2)) {
 		static const char message[] = "Could not load ROM.\n";
 		host->write_utf8(message, sizeof(message) - 1U);
@@ -502,7 +512,6 @@ main(int argc, char **argv)
 		static const char message[] = "ROM boot halted.\n";
 		host->write_utf8(message, sizeof(message) - 1U);
 	}
-	if(screen_reqsize) screen_resize(screen_width, screen_height);
 	if(!dev[0x0f] && argc > 2) {
 		/* argv transport (app.md §7.6): the canonical Console stream,
 		 * framed ARG/EOA/END exactly as the portable host layer frames
@@ -512,14 +521,14 @@ main(int argc, char **argv)
 			console_input('\n', i == argc - 1 ? CONSOLE_END : CONSOLE_EOA);
 		}
 	}
+	screen_update();
 	screen_present();
 	while(!dev[0x0f] && session_continue()) {
 		guest_input_drain();
 		pointer_drain();
 		controls_dispatch();
 		e1_step();
-		if(screen_vector) uxn_eval((Uint16)screen_vector);
-		if(screen_reqsize) screen_resize(screen_width, screen_height);
+		screen_update();
 		screen_present();
 		solar_os_native_foreground_cooperate(foreground);
 		foreground->sleep_ms(2);
