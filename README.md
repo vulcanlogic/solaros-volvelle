@@ -42,8 +42,8 @@ See [docs/build.md](docs/build.md) for the artifact paths and the catalog build.
 You need the sibling checkouts and the ESP32-S3 toolchain:
 
 - `../solar_os`: the firmware checkout. The build discovers it there and accepts `SOLAROS_FIRMWARE_PROJECT_DIR` as an override.
-- `../solaros-uxn`: the Uxn module. This checkout follows its seam shape and its test conventions.
-- `../solaros-reticulum`: the networking module. Its vendored trees (microReticulum, RRCP, Dacar, monocypher) are build-time inputs here, so the two checkouts track the same pinned revisions.
+- `../solaros-uxn`: [the Uxn module](https://github.com/vulcanlogic/solaros-uxn). This checkout follows its seam shape and its test conventions.
+- `../solaros-reticulum`: [the networking module](https://github.com/vulcanlogic/solaros-reticulum). Its vendored trees (microReticulum, RRCP, Dacar, monocypher) are build-time inputs here, so the two checkouts track the same pinned revisions.
 
 Build the packages:
 

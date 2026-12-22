@@ -13,7 +13,7 @@ This guide gives the build procedure for the three artifacts in this repository.
 You need these tools and checkouts:
 
 1. A firmware checkout at `../solar_os`, or set `SOLAROS_FIRMWARE_PROJECT_DIR`.
-2. The `../solaros-uxn` and `../solaros-reticulum` checkouts beside this one.
+2. The [`../solaros-uxn`](https://github.com/vulcanlogic/solaros-uxn) and [`../solaros-reticulum`](https://github.com/vulcanlogic/solaros-reticulum) checkouts beside this one.
 3. ESP-IDF 6.1.1 or later with GCC 15.2.0.
 4. `xtensa-esp32s3-elf-gcc` on `PATH`.
 5. CMake 3.16 or later and a host C compiler.
