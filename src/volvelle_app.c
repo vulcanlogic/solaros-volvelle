@@ -527,11 +527,15 @@ materialize_rom(const volvelle_embedded_rom_t *rom, char *out, size_t capacity)
 		SOLAR_OS_NATIVE_OK)
 		return false;
 	(void)fs_service->mkdir(path, true, true);
-	if(fs_service->join(path, rom->name, path, sizeof(path)) != SOLAR_OS_NATIVE_OK)
-		return false;
+	/* Scratch buffer: the join output must not alias its base. */
 	{
+		char joined[SOLAR_OS_NATIVE_FS_PATH_MAX + 1];
 		char rom_path[SOLAR_OS_NATIVE_FS_PATH_MAX + 1];
-		if(snprintf(rom_path, sizeof(rom_path), "%s.rom", path) < 0) return false;
+		if(fs_service->join(path, rom->name, joined, sizeof(joined)) !=
+			SOLAR_OS_NATIVE_OK)
+			return false;
+		if(snprintf(rom_path, sizeof(rom_path), "%s.rom", joined) < 0)
+			return false;
 		if(fs_service->write(rom_path, rom->bytes, rom->length, false) !=
 			SOLAR_OS_NATIVE_OK)
 			return false;

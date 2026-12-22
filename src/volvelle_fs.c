@@ -18,11 +18,14 @@ volvelle_fs_bind(volvelle_fs_t *volume, const solar_os_native_fs_api_v1_t *fs,
 		return false;
 	snprintf(volume->host_store, sizeof(volume->host_store), "%s", VOLVELLE_HOST_STORE);
 	if(slug) {
+		/* Scratch buffer: the resolve output must never alias its cwd
+		 * argument (the fortified libc rejects the overlap). */
+		char scratch[SOLAR_OS_NATIVE_FS_PATH_MAX + 1];
 		if(!volvelle_slug_valid(slug)) return false;
-		if(fs->resolve(volume->data_root, VOLVELLE_APPS_SUBDIR, volume->workspace,
-			sizeof(volume->workspace)) != SOLAR_OS_NATIVE_OK)
+		if(fs->resolve(volume->data_root, VOLVELLE_APPS_SUBDIR, scratch,
+			sizeof(scratch)) != SOLAR_OS_NATIVE_OK)
 			return false;
-		if(fs->resolve(volume->workspace, slug, volume->workspace,
+		if(fs->resolve(scratch, slug, volume->workspace,
 			sizeof(volume->workspace)) != SOLAR_OS_NATIVE_OK)
 			return false;
 	} else {
