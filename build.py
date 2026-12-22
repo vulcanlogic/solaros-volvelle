@@ -10,6 +10,7 @@ stateful parts on the SolarOS services, so it imports only what the firmware
 exports. The firmware's own ELF validator checks each artifact.
 """
 import argparse
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -25,6 +26,17 @@ HERE = Path(__file__).resolve().parent
 SIBLING_RETICULUM = HERE.parent / "solaros-reticulum"
 RETICULUM_ENGINE_HEADERS = (
     "reticulum_control.h", "reticulum_rrcp.h", "reticulum_client.h")
+
+# The Factotum SolarOS adaptation: applied over the vendored sources at
+# stage time (the RNS identity left the keystore; see the vendoring note).
+FACTOTUM_PATCH = HERE / "patches" / "factotum-solaros.patch"
+CRYPTO_SOURCES = (
+    "Crypto.cpp", "Hash.cpp", "GCM.cpp", "GHASH.cpp", "GF128.cpp",
+    "AESCommon.cpp", "AES128.cpp", "AES256.cpp", "AES192.cpp",
+    "BlockCipher.cpp", "AuthenticatedCipher.cpp", "SHA256.cpp",
+    "HKDF.cpp", "RNG.cpp", "Ed25519.cpp", "SHA512.cpp",
+    "BigNumberUtil.cpp", "ChaCha.cpp", "ChaChaPoly.cpp", "Poly1305.cpp",
+    "Cipher.cpp", "Curve25519.cpp")
 
 # Per-package translation units. The app compiles the portable core from
 # the vendored host layer; VOLVELLE_NO_AUDIO omits the Audio device, the
@@ -64,6 +76,29 @@ SOURCES = {
         "vendor/volvelle/host/rom_meta.c",
         "vendor/volvelle/host/context.c",
         "src/volvelle_strip.c",
+        "vendor/volvelle/host/factotum.cpp",
+        "vendor/volvelle/crypto/Crypto.cpp",
+        "vendor/volvelle/crypto/Hash.cpp",
+        "vendor/volvelle/crypto/GCM.cpp",
+        "vendor/volvelle/crypto/GHASH.cpp",
+        "vendor/volvelle/crypto/GF128.cpp",
+        "vendor/volvelle/crypto/AESCommon.cpp",
+        "vendor/volvelle/crypto/AES128.cpp",
+        "vendor/volvelle/crypto/AES256.cpp",
+        "vendor/volvelle/crypto/AES192.cpp",
+        "vendor/volvelle/crypto/BlockCipher.cpp",
+        "vendor/volvelle/crypto/AuthenticatedCipher.cpp",
+        "vendor/volvelle/crypto/SHA256.cpp",
+        "vendor/volvelle/crypto/HKDF.cpp",
+        "vendor/volvelle/crypto/RNG.cpp",
+        "vendor/volvelle/crypto/Ed25519.cpp",
+        "vendor/volvelle/crypto/SHA512.cpp",
+        "vendor/volvelle/crypto/BigNumberUtil.cpp",
+        "vendor/volvelle/crypto/ChaCha.cpp",
+        "vendor/volvelle/crypto/ChaChaPoly.cpp",
+        "vendor/volvelle/crypto/Poly1305.cpp",
+        "vendor/volvelle/crypto/Cipher.cpp",
+        "vendor/volvelle/crypto/Curve25519.cpp",
     ],
     "volvelle-spool": [
         "src/volvelle_spool.c",
@@ -78,6 +113,7 @@ INCLUDE_DIRS = {
         "src",
         "vendor/volvelle/host",
         "vendor/volvelle/host/core",
+        "vendor/volvelle/crypto",
     ],
     "volvelle-spool": [
         "src",
@@ -154,6 +190,18 @@ def stage(package: str, staging: Path) -> None:
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(source, target)
     stage_tree(HERE / "vendor" / "volvelle" / "host", staging / "vendor" / "volvelle" / "host")
+    if(package == "volvelle"):
+        # The Factotum SolarOS adaptation, applied over the vendored
+        # sources (recorded in the vendoring note; never edited in place).
+        subprocess.run(["git", "apply", "--no-index", "--whitespace=error",
+                        str(FACTOTUM_PATCH)], cwd=staging / "vendor" / "volvelle",
+            env={**os.environ, "GIT_CEILING_DIRECTORIES": str(staging)},
+            check=True)
+        crypto = staging / "vendor" / "volvelle" / "crypto"
+        crypto.mkdir(parents=True, exist_ok=True)
+        for source in CRYPTO_SOURCES:
+            shutil.copy2(HERE / "vendor" / "volvelle" / "crypto" / source,
+                         crypto / source)
     if(package == "volvelle-spool"):
         engine_include = staging / "engine"
         engine_include.mkdir(parents=True, exist_ok=True)
@@ -194,6 +242,7 @@ def build(package: str, firmware: Path, output: Path, cc: Path, jobs: int) -> No
         includes = ["-I" + str(staging / relative) for relative in INCLUDE_DIRS[package]]
         includes.append("-I" + str(sdk))
         includes.extend(f"-D{define}" for define in DEFINES.get(package, []))
+        cxx = Path(str(cc).removesuffix("gcc") + "g++")
         compiles = []
         for index, relative in enumerate(sources):
             source_defines = []
@@ -208,8 +257,12 @@ def build(package: str, firmware: Path, output: Path, cc: Path, jobs: int) -> No
             # The vendored trees carry their own warning policy; only the
             # glue compiles with -Wall -Wextra -Werror.
             strict = relative.startswith("src/")
+            compiler = cxx if relative.endswith(".cpp") else cc
+            language = ["-std=gnu++17", "-fno-exceptions", "-fno-rtti",
+                        "-fno-threadsafe-statics"] if relative.endswith(".cpp") else []
             flags = common if strict else common[:2] + ["-w"]
-            compiles.append(([str(cc), *flags, *includes, *source_defines, "-c",
+            compiles.append(([str(compiler), *language, *flags, *includes,
+                              *source_defines, "-c",
                               str(staging / relative), "-o", str(obj)], obj))
         pending = list(compiles)
         running = []
@@ -225,7 +278,9 @@ def build(package: str, firmware: Path, output: Path, cc: Path, jobs: int) -> No
         bundle = staging / f"{package}.o"
         local = staging / f"{package}-local.o"
         run(cc, "-nostdlib", "-r", "-Wl,-u,main", *objects,
-            "-Wl,--start-group", "-lm", "-lc", "-lgcc", "-Wl,--end-group", "-o", bundle)
+            "-Wl,--start-group", "-lm", "-lc", "-lgcc", "-Wl,--end-group",
+            *(["-lstdc++", "-lgcc_s"] if package == "volvelle" else []),
+            "-o", bundle)
         symbol = "main"
         run(prefix + "objcopy", f"--keep-global-symbol={symbol}",
             "--remove-section=.eh_frame*",

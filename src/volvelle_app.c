@@ -30,6 +30,8 @@
 #include "volvelle_solaros.h"
 #include "rom_meta.h"
 #include "context.h"
+#include "factotum.h"
+#include <stdlib.h>
 #include "solar_os_native_sensors_abi.h"
 #include "volvelle_env.h"
 
@@ -61,6 +63,34 @@ static const solar_os_plumb_service_v1_t *plumb;
 static const solar_os_native_sensors_api_v1_t *sensors;
 static const solar_os_native_jobs_api_v1_t *jobs_service;
 static const solar_os_native_inbox_api_v1_t *inbox_service;
+static void *factotum_service; /* the Factotum agent, re-created per boot */
+/* The keystore root: pinned to internal flash (VOLVELLE_HOST_STORE).
+ * VOLVELLE_HOST_STORE_DIR overrides it for host tests, which run without
+ * a flash partition. */
+static const char host_store_default[] = VOLVELLE_HOST_STORE;
+static char host_store[96];
+
+/* The context engine's at-rest vtable (§4.1): the store persists only
+ * as ciphertext through Factotum's aead proto. */
+static int context_aead_seal(void *ud, const char *store, const uint8_t *in,
+	size_t in_n, uint8_t **out, size_t *out_n)
+{
+	return factotum_aead_seal((const char *)ud, store, NULL, 0, in, in_n,
+		out, out_n) == 1;
+}
+
+static int context_aead_open(void *ud, const char *store, const uint8_t *in,
+	size_t in_n, uint8_t **out, size_t *out_n)
+{
+	return factotum_aead_open((const char *)ud, store, NULL, 0, in, in_n,
+		out, out_n) == 1;
+}
+
+static const struct CxAead context_aead = {
+	.ud = (void *)host_store,
+	.seal = context_aead_seal,
+	.open = context_aead_open,
+};
 static const solar_os_native_power_api_v1_t *power;
 static bool context_moving;
 
@@ -856,11 +886,14 @@ shell_boot_vm2(const char *rom_path, const char *slug)
 		} else {
 			sys_mount_app();
 		}
-		core_set_file_root(volume.workspace);
+			core_set_file_root(volume.workspace);
 	} else {
 		(void)volvelle_fs_bind(&volume, fs_service, NULL);
 		core_set_file_root(volume.workspace);
 	}
+	/* The synthetic factotum/ namespace: the agent's per-VM mount
+	 * (factotum-like.md §3). Sessions reclaim at every boot. */
+	if(factotum_service) core_set_synthetic_fs(factotum_vtable());
 	snprintf(current_ctx, sizeof(current_ctx), "%s", slug ? slug : "launcher");
 	context_mount(); /* the session-scoped sys/context views (CE10) */
 	if(volvelle_screen_apply(screen))
@@ -1135,6 +1168,17 @@ main(int argc, char **argv)
 	core_set_console_transport(&e1_transport);
 	cx_init(&context);
 	core_set_capture(context_capture, NULL);
+	/* The keystore is pinned to internal flash (VOLVELLE_HOST_STORE);
+	 * its paths stay outside every ROM-visible tree. */
+	{
+		const char *override = getenv("VOLVELLE_HOST_STORE_DIR");
+		snprintf(host_store, sizeof(host_store), "%s",
+			override && override[0] ? override : host_store_default);
+	}
+	factotum_service = factotum_new(host_store);
+	core_hide_prefix("state");
+	core_hide_prefix(".context");
+	cx_restore(&context, factotum_service ? &context_aead : NULL, volume.workspace);
 
 	/* Size the VMs to the host display surface before they boot, so
 	 * GUI ROMs that probe .Screen/width at reset lay out to it. The
@@ -1238,6 +1282,8 @@ main(int argc, char **argv)
 		pointer_drain();
 		controls_dispatch();
 		e1_step();
+		if(context.dirty) cx_persist(&context,
+			factotum_service ? &context_aead : NULL, volume.workspace);
 		if(context.dirty) context_mount();
 		{
 			static uint32_t next_clock_us;
@@ -1277,6 +1323,10 @@ main(int argc, char **argv)
 		screen_present();
 		solar_os_native_foreground_cooperate(foreground);
 		foreground->sleep_ms(2);
+	}
+	if(factotum_service) {
+		factotum_free(factotum_service);
+		factotum_service = NULL;
 	}
 	/* Halt semantics: single-ROM mode restarts on the launcher's
 	 * System/state; the module reports the exit byte (bring-up: the

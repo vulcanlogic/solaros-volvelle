@@ -353,6 +353,7 @@ test_main(void)
 	 * one (the corpus ROM runs unchanged; AgentTest installs there). */
 	char root[] = "/tmp/volvelle-app-test.XXXXXX";
 	assert(mkdtemp(root) != NULL);
+	assert(setenv("VOLVELLE_HOST_STORE_DIR", root, 1) == 0);
 	assert(chdir(root) == 0);
 	assert(mkdir("volvelle", 0755) == 0);
 	{
@@ -459,6 +460,9 @@ test_main(void)
 				/* the capture fired: the ring holds the launcher's
 				 * reads of apps.txt and apps.meta */
 				assert(context.ring_n > 0);
+				if(getenv("VOLVELLE_CTX_DEBUG"))
+					fprintf(stderr, "factotum=%p store=%s ws=%s\n",
+						(void *)factotum_service, host_store, volume.workspace);
 				FILE *focus = fopen("volvelle/sys/context/focus", "r");
 				assert(focus != NULL);
 				{
@@ -472,6 +476,19 @@ test_main(void)
 				FILE *why = fopen("volvelle/sys/context/why", "r");
 				assert(why != NULL);
 				fclose(why);
+				/* The at-rest store: the dirty ring persists as
+				 * ciphertext under the data root's .context; the
+				 * plaintext never lands. */
+				assert(context.dirty == 0);
+				FILE *ring = fopen("volvelle/.context/ring", "rb");
+				assert(ring != NULL);
+				{
+					uint8_t first = (uint8_t)fgetc(ring);
+					assert(ferror(ring) == 0);
+					/* VLT1 format: the magic, not plaintext subjects */
+					assert(first != 'r');
+				}
+				fclose(ring);
 			}
 			}
 			/* The sys/ctl exec verb loads a chrome ROM through the

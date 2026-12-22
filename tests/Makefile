@@ -1,7 +1,11 @@
 # SPDX-License-Identifier: EUPL-1.2
 CC ?= cc
+CXX ?= $(CC)
+CRYPTO := ../vendor/volvelle/crypto
+CRYPTO_OBJECTS_SUFFIXES := crypto-base crypto-hash crypto-gcm crypto-ghash crypto-gf128 crypto-aesc crypto-aes1 crypto-aes2 crypto-aes3 crypto-bc crypto-ac crypto-sha crypto-hkdf crypto-rng crypto-ed crypto-sha5 crypto-bn crypto-chacha crypto-chachap crypto-poly crypto-cipher crypto-curve
 OBJCOPY ?= objcopy
 CFLAGS ?= -std=c11 -O2 -Wall -Wextra -Werror -D_DEFAULT_SOURCE
+O := .
 SOLAROS_FIRMWARE_PROJECT_DIR ?= ../../solar_os
 FW_INCLUDE := $(SOLAROS_FIRMWARE_PROJECT_DIR)/include
 SRC := ../src
@@ -36,7 +40,14 @@ test: clean all
 clean:
 	rm -f $(TESTS) $(TESTS:=.*.o) $(TESTS:=.o)
 
-app_test: app_test.c $(SRC)/volvelle_app.c $(SRC)/volvelle_fs.c $(SRC)/volvelle_hal.c $(SRC)/volvelle_plumb.c $(SRC)/volvelle_shared.c $(SRC)/volvelle_screen.c $(SRC)/volvelle_env.c $(HOSTDIR)/status_vm.c $(CORE)/uxn2_core.c
+PATCH := ../patches/factotum-solaros.patch
+
+$(O)/vendor/factotum.cpp: ../vendor/volvelle/host/factotum.cpp ../vendor/volvelle/host/factotum.h ../patches/factotum-solaros.patch
+	@mkdir -p $(O)/vendor
+	cp ../vendor/volvelle/host/factotum.cpp ../vendor/volvelle/host/factotum.h $(O)/vendor/
+	cd $(O)/vendor && patch -p1 < ../../patches/factotum-solaros.patch
+
+app_test: app_test.c $(O)/vendor/factotum.cpp $(SRC)/volvelle_app.c $(SRC)/volvelle_fs.c $(SRC)/volvelle_hal.c $(SRC)/volvelle_plumb.c $(SRC)/volvelle_shared.c $(SRC)/volvelle_screen.c $(SRC)/volvelle_env.c $(HOSTDIR)/status_vm.c $(CORE)/uxn2_core.c
 	$(CC) $(CPPFLAGS) -I$(SRC) -I$(CORE) -idirafter "$(FW_INCLUDE)" -I$(HOSTDIR) -std=c11 -O2 -Wall -Wextra -Werror -D_DEFAULT_SOURCE -c $< -o $@.test.o
 	$(CC) -std=c11 -O2 -I$(SRC) -I$(CORE) -idirafter "$(FW_INCLUDE)" -w -c $(SRC)/volvelle_fs.c -o $@.fs.o
 	$(CC) -std=c11 -O2 -I$(SRC) -I$(CORE) -idirafter "$(FW_INCLUDE)" -w -c $(SRC)/volvelle_hal.c -o $@.hal.o
@@ -50,7 +61,30 @@ app_test: app_test.c $(SRC)/volvelle_app.c $(SRC)/volvelle_fs.c $(SRC)/volvelle_
 	$(CC) -std=c11 -O2 -I$(SRC) -I$(HOSTDIR) -I$(CORE) -idirafter "$(FW_INCLUDE)" -D_DEFAULT_SOURCE -w -c $(HOSTDIR)/rom_meta.c -o $@.meta.o
 	$(CC) -std=c11 -O2 -I$(SRC) -I$(HOSTDIR) -I$(CORE) -idirafter "$(FW_INCLUDE)" -D_DEFAULT_SOURCE -w -c $(HOSTDIR)/context.c -o $@.context.o
 	$(CC) -std=c11 -O2 -I$(SRC) -I$(CORE) -idirafter "$(FW_INCLUDE)" -DVOLVELLE_INSTANCE_PREFIX=st_ -DVOLVELLE_NO_AUDIO -Dscreen_wmar2=st_screen_wmar2 -Dscreen_hmar2=st_screen_hmar2 -Ddatetime_seconds=st_datetime_seconds -w -c $(SRC)/volvelle_strip.c -o $@.strip.o
-	$(CC) $@.test.o $@.fs.o $@.hal.o $@.plumb.o $@.shared.o $@.screen.o $@.statusvm.o $@.core.o $@.core-st.o $@.meta.o $@.context.o $@.strip.o $@.env.o -o $@
+	$(CXX) -std=c++17 -O2 -I$(SRC) -I$(O)/vendor -I$(HOSTDIR) -I$(CORE) -I$(CRYPTO) -idirafter "$(FW_INCLUDE)" -w -c $(O)/vendor/factotum.cpp -o $@.factotum.o
+	$(CXX) -std=c++17 -O2 -I$(SRC) -I$(CORE) -idirafter "$(FW_INCLUDE)" -w -c $(CRYPTO)/Crypto.cpp -o $@.crypto-base.o
+	$(CXX) -std=c++17 -O2 -I$(SRC) -I$(CORE) -idirafter "$(FW_INCLUDE)" -w -c $(CRYPTO)/Hash.cpp -o $@.crypto-hash.o
+	$(CXX) -std=c++17 -O2 -I$(SRC) -I$(CORE) -idirafter "$(FW_INCLUDE)" -w -c $(CRYPTO)/GCM.cpp -o $@.crypto-gcm.o
+	$(CXX) -std=c++17 -O2 -I$(SRC) -I$(CORE) -idirafter "$(FW_INCLUDE)" -w -c $(CRYPTO)/GHASH.cpp -o $@.crypto-ghash.o
+	$(CXX) -std=c++17 -O2 -I$(SRC) -I$(CORE) -idirafter "$(FW_INCLUDE)" -w -c $(CRYPTO)/GF128.cpp -o $@.crypto-gf128.o
+	$(CXX) -std=c++17 -O2 -I$(SRC) -I$(CORE) -idirafter "$(FW_INCLUDE)" -w -c $(CRYPTO)/AESCommon.cpp -o $@.crypto-aesc.o
+	$(CXX) -std=c++17 -O2 -I$(SRC) -I$(CORE) -idirafter "$(FW_INCLUDE)" -w -c $(CRYPTO)/AES128.cpp -o $@.crypto-aes1.o
+	$(CXX) -std=c++17 -O2 -I$(SRC) -I$(CORE) -idirafter "$(FW_INCLUDE)" -w -c $(CRYPTO)/AES256.cpp -o $@.crypto-aes2.o
+	$(CXX) -std=c++17 -O2 -I$(SRC) -I$(CORE) -idirafter "$(FW_INCLUDE)" -w -c $(CRYPTO)/AES192.cpp -o $@.crypto-aes3.o
+	$(CXX) -std=c++17 -O2 -I$(SRC) -I$(CORE) -idirafter "$(FW_INCLUDE)" -w -c $(CRYPTO)/BlockCipher.cpp -o $@.crypto-bc.o
+	$(CXX) -std=c++17 -O2 -I$(SRC) -I$(CORE) -idirafter "$(FW_INCLUDE)" -w -c $(CRYPTO)/AuthenticatedCipher.cpp -o $@.crypto-ac.o
+	$(CXX) -std=c++17 -O2 -I$(SRC) -I$(CORE) -idirafter "$(FW_INCLUDE)" -w -c $(CRYPTO)/SHA256.cpp -o $@.crypto-sha.o
+	$(CXX) -std=c++17 -O2 -I$(SRC) -I$(CORE) -idirafter "$(FW_INCLUDE)" -w -c $(CRYPTO)/HKDF.cpp -o $@.crypto-hkdf.o
+	$(CXX) -std=c++17 -O2 -I$(SRC) -I$(CORE) -idirafter "$(FW_INCLUDE)" -w -c $(CRYPTO)/RNG.cpp -o $@.crypto-rng.o
+	$(CXX) -std=c++17 -O2 -I$(SRC) -I$(CORE) -idirafter "$(FW_INCLUDE)" -w -c $(CRYPTO)/Ed25519.cpp -o $@.crypto-ed.o
+	$(CXX) -std=c++17 -O2 -I$(SRC) -I$(CORE) -idirafter "$(FW_INCLUDE)" -w -c $(CRYPTO)/SHA512.cpp -o $@.crypto-sha5.o
+	$(CXX) -std=c++17 -O2 -I$(SRC) -I$(CORE) -idirafter "$(FW_INCLUDE)" -w -c $(CRYPTO)/BigNumberUtil.cpp -o $@.crypto-bn.o
+	$(CXX) -std=c++17 -O2 -I$(SRC) -I$(CORE) -idirafter "$(FW_INCLUDE)" -w -c $(CRYPTO)/ChaCha.cpp -o $@.crypto-chacha.o
+	$(CXX) -std=c++17 -O2 -I$(SRC) -I$(CORE) -idirafter "$(FW_INCLUDE)" -w -c $(CRYPTO)/ChaChaPoly.cpp -o $@.crypto-chachap.o
+	$(CXX) -std=c++17 -O2 -I$(SRC) -I$(CORE) -idirafter "$(FW_INCLUDE)" -w -c $(CRYPTO)/Poly1305.cpp -o $@.crypto-poly.o
+	$(CXX) -std=c++17 -O2 -I$(SRC) -I$(CORE) -idirafter "$(FW_INCLUDE)" -w -c $(CRYPTO)/Cipher.cpp -o $@.crypto-cipher.o
+	$(CXX) -std=c++17 -O2 -I$(SRC) -I$(CORE) -idirafter "$(FW_INCLUDE)" -w -c $(CRYPTO)/Curve25519.cpp -o $@.crypto-curve.o
+	$(CXX) $@.test.o $@.fs.o $@.hal.o $@.plumb.o $@.shared.o $@.screen.o $@.statusvm.o $@.core.o $@.core-st.o $@.meta.o $@.context.o $@.strip.o $@.env.o $@.factotum.o $(addsuffix .o,$(addprefix $@.,$(CRYPTO_OBJECTS_SUFFIXES))) -o $@ -lm
 
 env_test: env_test.c $(SRC)/volvelle_env.c $(SRC)/volvelle_env.h
 	$(CC) $(CPPFLAGS) $(CFLAGS) -I$(SRC) -idirafter "$(FW_INCLUDE)" $< ../src/volvelle_env.c -o $@
