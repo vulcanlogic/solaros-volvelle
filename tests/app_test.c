@@ -396,6 +396,20 @@ test_main(void)
 				assert(volvelle_entry(1, no_args) == 0);
 				assert(stub_exit_code == 0);
 			}
+			/* The sys/ctl exec verb loads a chrome ROM through the
+			 * mounted view; the drain clears the slot. */
+			{
+				FILE *ctl = fopen("volvelle/sys/ctl", "w");
+				assert(ctl);
+				fputs("exec sys/roms/status.rom\n", ctl);
+				fclose(ctl);
+				stub_loops = 0, stub_stop = false, stub_exit_code = -1;
+				assert(volvelle_entry(1, no_args) == 0);
+				assert(stub_exit_code == 0);
+				FILE *drained = fopen("volvelle/sys/ctl", "r");
+				assert(drained && fgetc(drained) == EOF);
+				fclose(drained);
+			}
 		}
 	}
 	/* The BRK ROM boots, the event loop runs to the bounded close, and
