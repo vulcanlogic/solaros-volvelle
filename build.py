@@ -33,9 +33,20 @@ RETICULUM_VENDOR_TREES = ("microreticulum", "rrcp", "dacar", "crypto")
 # Per-source extra defines (the second, prefixed core instance for the
 # status strip; see vendor/volvelle/host/core/instance.h). A source with
 # an @variant suffix compiles once per variant.
+# The second, prefixed core instance for the status strip. instance.h
+# maps the exported surface, but three globals leak through the map
+# (screen_wmar2, screen_hmar2, datetime_seconds); the compiler defines
+# rename them per instance, so the two VMs never share state.
+ST_INSTANCE_DEFINES = [
+    "VOLVELLE_INSTANCE_PREFIX=st_",
+    "screen_wmar2=st_screen_wmar2",
+    "screen_hmar2=st_screen_hmar2",
+    "datetime_seconds=st_datetime_seconds",
+]
+
 SOURCE_DEFINES = {
-    "vendor/volvelle/host/core/uxn2_core.c@st": ["VOLVELLE_INSTANCE_PREFIX=st_"],
-    "vendor/volvelle/host/status_vm.c": ["VOLVELLE_INSTANCE_PREFIX=st_"],
+    "vendor/volvelle/host/core/uxn2_core.c@st": ST_INSTANCE_DEFINES,
+    "vendor/volvelle/host/status_vm.c": ST_INSTANCE_DEFINES,
 }
 
 SOURCES = {
@@ -48,6 +59,7 @@ SOURCES = {
         "vendor/volvelle/host/core/uxn2_core.c",
         "vendor/volvelle/host/core/uxn2_core.c@st",
         "vendor/volvelle/host/status_vm.c",
+        "vendor/volvelle/host/rom_meta.c",
     ],
     "volvelle-spool": [
         "src/volvelle_spool.c",

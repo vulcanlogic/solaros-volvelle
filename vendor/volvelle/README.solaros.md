@@ -25,7 +25,13 @@ pinned revisions.
   layer removed. This is the seam every Volvelle host compiles against.
   Local changes so far: none; the bring-up port replaces the POSIX file and
   socket calls with the SolarOS `fs`, `stream`, and `stream.tcp` services
-  through a new port file, never by editing these sources.
+  through a new port file, never by editing these sources. The dual-VM
+  build defines three extra per-instance symbol renames on the prefixed
+  core instance (`screen_wmar2`, `screen_hmar2`, `datetime_seconds`),
+  which the upstream `instance.h` map misses. Recorded observation: the
+  macOS host links both instances and silently shares those three
+  globals, so the second VM's screen geometry and the Datetime cache
+  contaminate across instances there.
 - `apps/`: the Volvelle application ROM sources (`launcher`, `status`,
   `notes`, and the test fixtures). The system chrome ROMs
   (`launcher.rom`, `status.rom`) assemble from these sources with the stock

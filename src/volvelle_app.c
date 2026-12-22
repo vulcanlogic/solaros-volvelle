@@ -28,6 +28,7 @@
 #include "volvelle_plumb.h"
 #include "volvelle_roms.h"
 #include "volvelle_solaros.h"
+#include "rom_meta.h"
 
 SOLAR_OS_NATIVE_APP_MANIFEST = {
 	.magic = SOLAR_OS_NATIVE_APP_MANIFEST_MAGIC,
@@ -62,6 +63,8 @@ static bool single_rom;
 static char booted_rom[VOLVELLE_PLUMB_PATH_MAX + 1];
 
 static volvelle_screen_t *screen;
+static bool vm2_resident;   /* VM #2 holds guest RAM across swaps */
+static char current_ctx[12]; /* "launcher" or an app slug */
 
 /* The sys/roms tree serves the embedded chrome ROMs. */
 static const volvelle_embedded_rom_t *
@@ -459,6 +462,107 @@ materialize_rom(const volvelle_embedded_rom_t *rom, char *out, size_t capacity)
 	}
 }
 
+/* Writes the M1 launcher index (launcher.md §4.2.1): apps.txt holds
+ * one app id per line, apps.meta holds id TAB name TAB v|w. Scans the
+ * docs layout apps/<slug>/<slug>.rom; the metadata comes from the
+ * vendored parser over the resolved absolute paths. */
+static void
+apps_index_write(void)
+{
+	char apps_dir[SOLAR_OS_NATIVE_FS_PATH_MAX + 1];
+	solar_os_native_fs_entry_v1_t entries[16];
+	uint32_t count = 0;
+	uint64_t cursor = 0;
+	bool more = true;
+	char txt[VOLVELLE_SPOOL_MESSAGE_MAX + 1];
+	char meta[VOLVELLE_SPOOL_MESSAGE_MAX + 1];
+	size_t txt_len = 0, meta_len = 0;
+	if(!fs_service || fs_service->resolve(volume.workspace, "apps", apps_dir,
+		sizeof(apps_dir)) != SOLAR_OS_NATIVE_OK)
+		return;
+	(void)fs_service->mkdir(apps_dir, true, true);
+	while(more) {
+		if(fs_service->scandir(apps_dir, cursor, 16, entries, &count,
+			&cursor, &more) != SOLAR_OS_NATIVE_OK)
+			break;
+		for(uint32_t i = 0; i < count; ++i) {
+			RomMeta rom_meta;
+			char slug_dir[SOLAR_OS_NATIVE_FS_PATH_MAX + 1];
+			char rom_path[SOLAR_OS_NATIVE_FS_PATH_MAX + 1];
+			char dotted[16];
+			const char *slug = entries[i].name;
+			if(entries[i].metadata.type != SOLAR_OS_NATIVE_FS_DIRECTORY)
+				continue;
+			if(!volvelle_slug_valid(slug)) continue;
+			if(fs_service->join(apps_dir, slug, slug_dir, sizeof(slug_dir)) !=
+				SOLAR_OS_NATIVE_OK)
+				continue;
+			if(snprintf(dotted, sizeof(dotted), "%s.rom", slug) < 0) continue;
+			if(fs_service->resolve(slug_dir, dotted, rom_path,
+				sizeof(rom_path)) != SOLAR_OS_NATIVE_OK)
+				continue;
+			{
+				const bool parsed = rom_meta_file(rom_path, &rom_meta) != 0;
+				const int written = snprintf(meta + meta_len,
+					sizeof(meta) - meta_len, "%s\t%s\t%c\n", slug,
+					parsed && rom_meta.name[0] ? rom_meta.name : slug,
+					parsed && rom_meta.volvelle ? 'v' : 'w');
+				if(written < 0 || (size_t)written >= sizeof(meta) - meta_len)
+					continue;
+				meta_len += (size_t)written;
+			}
+			{
+				const int written = snprintf(txt + txt_len,
+					sizeof(txt) - txt_len, "%s\n", slug);
+				if(written < 0 || (size_t)written >= sizeof(txt) - txt_len)
+					continue;
+				txt_len += (size_t)written;
+			}
+		}
+		if(count < 16) break;
+	}
+	char path[SOLAR_OS_NATIVE_FS_PATH_MAX + 1];
+	if(txt_len && fs_service->resolve(volume.workspace, "apps.txt", path,
+		sizeof(path)) == SOLAR_OS_NATIVE_OK)
+		(void)fs_service->write(path, txt, txt_len, false);
+	if(meta_len && fs_service->resolve(volume.workspace, "apps.meta", path,
+		sizeof(path)) == SOLAR_OS_NATIVE_OK)
+		(void)fs_service->write(path, meta, meta_len, false);
+}
+
+/* Swaps VM #2 in place (launcher.md §1.1): the first boot loads the
+ * image, later boots set the path and reboot with guest RAM retained.
+ * The per-slug working root follows the ctx (app.md §5.1): the launcher
+ * stays at the data root, installed apps get apps/<slug>/. */
+static bool
+shell_boot_vm2(const char *rom_path, const char *slug)
+{
+	if(!rom_path) return false;
+	if(!vm2_resident) {
+		if(!system_boot((char *)rom_path, 0)) return false;
+		vm2_resident = true;
+	} else {
+		core_set_boot_path(rom_path);
+		if(!system_reboot(0)) return false;
+	}
+	if(slug && strcmp(slug, "launcher") != 0) {
+		char app_root[SOLAR_OS_NATIVE_FS_PATH_MAX + 1];
+		if(volvelle_fs_bind(&volume, fs_service, slug))
+			core_set_file_root(volume.workspace);
+		else
+			(void)app_root;
+	} else {
+		(void)volvelle_fs_bind(&volume, fs_service, NULL);
+		core_set_file_root(volume.workspace);
+	}
+	snprintf(current_ctx, sizeof(current_ctx), "%s", slug ? slug : "launcher");
+	if(volvelle_screen_apply(screen))
+		screen_resize(volvelle_screen_pane_width(screen),
+			volvelle_screen_pane_height(screen));
+	(void)uxn_eval(0x100);
+	return !dev[0x0f];
+}
+
 int
 main(int argc, char **argv)
 {
@@ -570,18 +674,11 @@ main(int argc, char **argv)
 			host->write_utf8(message, sizeof(message) - 1U);
 			return 1;
 		}
-		core_set_file_root(volume.workspace);
-		if(!system_boot(booted_rom, 0)) {
+		apps_index_write();
+		if(!shell_boot_vm2(booted_rom, "launcher")) {
 			static const char message[] = "Launcher boot failed.\n";
 			host->write_utf8(message, sizeof(message) - 1U);
 			return 1;
-		}
-		if(volvelle_screen_apply(screen))
-			screen_resize(volvelle_screen_pane_width(screen),
-				volvelle_screen_pane_height(screen));
-		if(!uxn_eval(0x100)) {
-			static const char message[] = "Launcher boot halted.\n";
-			host->write_utf8(message, sizeof(message) - 1U);
 		}
 	}
 	if(!dev[0x0f] && argc > 2) {

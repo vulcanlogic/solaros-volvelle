@@ -15,6 +15,7 @@
 #include "solar_os_native_fs_abi.h"
 #include "solar_os_native_stream_abi.h"
 #include "solar_os_native_tcp_stream_abi.h"
+#include <dirent.h>
 #include <sys/stat.h>
 #include <errno.h>
 
@@ -208,6 +209,36 @@ stub_truncate(const char *path, uint64_t size)
 
 /* Real-file write so the materialized chrome ROMs land in the scratch
  * root and the VM boot paths exercise stdio over them. */
+/* Real-directory scan over the scratch root, one bounded batch per
+ * call, mirroring the cursor contract of the fs service. */
+static int
+stub_scandir(const char *path, uint64_t cursor, uint32_t limit,
+	solar_os_native_fs_entry_v1_t *entries, uint32_t *count, uint64_t *next,
+	bool *more)
+{
+	DIR *dir = opendir(path);
+	struct dirent *de;
+	uint32_t index = 0, found = 0;
+	if(!dir) return SOLAR_OS_NATIVE_ERROR_NOT_FOUND;
+	while((de = readdir(dir))) {
+		if(de->d_name[0] == '.') continue;
+		if((uint64_t)index < cursor) {
+			++index;
+			continue;
+		}
+		if(found >= limit) break;
+		memset(&entries[found], 0, sizeof(entries[found]));
+		snprintf(entries[found].name, sizeof(entries[found].name), "%s", de->d_name);
+		entries[found].metadata.type = SOLAR_OS_NATIVE_FS_DIRECTORY;
+		++found, ++index;
+	}
+	closedir(dir);
+	*count = found;
+	*next = cursor + found;
+	*more = found == limit;
+	return SOLAR_OS_NATIVE_OK;
+}
+
 static int
 stub_write(const char *path, const void *bytes, size_t size, bool append)
 {
@@ -251,6 +282,7 @@ test_main(void)
 		.resolve = stub_resolve,
 		.default_path = stub_default_path,
 		.join = stub_resolve,
+		.scandir = stub_scandir,
 		.mkdir = stub_mkdir,
 		.truncate = stub_truncate,
 		.write = stub_write,
