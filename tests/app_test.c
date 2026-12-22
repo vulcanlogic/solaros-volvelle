@@ -32,6 +32,9 @@ static volvelle_embedded_rom_t adapter_roms[2] = {
 const volvelle_embedded_rom_t *volvelle_embedded_roms = adapter_roms;
 const size_t volvelle_embedded_rom_count = 2;
 
+/* The context debug dump, wired from the app's context_mount via the
+ * debug hook below. */
+
 static void
 load_adapter_roms(void)
 {
@@ -446,6 +449,30 @@ test_main(void)
 					assert(strcmp(line, "path:apps/smoke/notes/todo.md\n") == 0);
 				}
 				fclose(delivered);
+			/* The context engine: the launcher's own File reads
+			 * capture into the ring, and the granted views
+			 * materialize with the subject ranking. */
+			{
+				stub_loops = 0, stub_stop = false, stub_exit_code = -1;
+				assert(volvelle_entry(1, no_args) == 0);
+				assert(stub_exit_code == 0);
+				/* the capture fired: the ring holds the launcher's
+				 * reads of apps.txt and apps.meta */
+				assert(context.ring_n > 0);
+				FILE *focus = fopen("volvelle/sys/context/focus", "r");
+				assert(focus != NULL);
+				{
+					char line[128];
+					bool saw_row = false;
+					while(fgets(line, sizeof(line), focus))
+							if(strncmp(line, "subject", 7) == 0) saw_row = true;
+					assert(saw_row);
+				}
+				fclose(focus);
+				FILE *why = fopen("volvelle/sys/context/why", "r");
+				assert(why != NULL);
+				fclose(why);
+			}
 			}
 			/* The sys/ctl exec verb loads a chrome ROM through the
 			 * mounted view; the drain clears the slot. */
@@ -487,6 +514,10 @@ test_main(void)
 }
 
 #undef main
+
+/* The context debug dump, wired from the app's context_mount. */
+
+
 
 int
 main(void)

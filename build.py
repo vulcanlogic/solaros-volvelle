@@ -62,6 +62,7 @@ SOURCES = {
         "vendor/volvelle/host/core/uxn2_core.c@st",
         "vendor/volvelle/host/status_vm.c",
         "vendor/volvelle/host/rom_meta.c",
+        "vendor/volvelle/host/context.c",
         "src/volvelle_strip.c",
     ],
     "volvelle-spool": [

@@ -29,6 +29,7 @@
 #include "volvelle_roms.h"
 #include "volvelle_solaros.h"
 #include "rom_meta.h"
+#include "context.h"
 
 SOLAR_OS_NATIVE_APP_MANIFEST = {
 	.magic = SOLAR_OS_NATIVE_APP_MANIFEST_MAGIC,
@@ -63,7 +64,21 @@ static char booted_rom[VOLVELLE_PLUMB_PATH_MAX + 1];
 
 static volvelle_screen_t *screen;
 static bool vm2_resident;   /* VM #2 holds guest RAM across swaps */
+static struct ContextEngine context; /* memory-only until Factotum lands */
 static char current_ctx[12]; /* "launcher" or an app slug */
+
+/* The capture hook (context.md §3.2): the core calls it on every File
+ * open, with the ROM-relative path the ROM wrote. The actor is the
+ * foreground ROM; excluded and blacklisted paths never become events. */
+static void
+context_capture(void *ud, const char *path, int is_write, long bytes, int existed)
+{
+	(void)ud;
+	char actor[CX_ACTOR_CAP];
+	if(snprintf(actor, sizeof(actor), "rom:%s",
+		current_ctx[0] ? current_ctx : "launcher") < 0) return;
+	(void)cx_capture_file(&context, path, is_write, bytes, existed, actor);
+}
 
 /* The sys/roms tree serves the embedded chrome ROMs. */
 static const volvelle_embedded_rom_t *
@@ -546,6 +561,24 @@ materialize_rom(const volvelle_embedded_rom_t *rom, char *out, size_t capacity)
 	}
 }
 
+/* The first-party set for the grant rules (§5): until ROM provenance
+ * and signing land, first-party means shipped in the platform index —
+ * the launcher plus the installed apps (the recorded deviation). */
+static void
+context_mount(void)
+{
+	char sys_dir[SOLAR_OS_NATIVE_FS_PATH_MAX + 1];
+	const char *first_party[2] = { "launcher", "status" };
+	if(!fs_service) return;
+	if(fs_service->resolve(volume.workspace, "sys", sys_dir,
+		sizeof(sys_dir)) != SOLAR_OS_NATIVE_OK)
+		return;
+	cx_load_ignore(&context, sys_dir);
+	cx_mount_views(&context, sys_dir,
+		cx_grants_for(current_ctx, first_party, 2), NULL);
+	context.dirty = 0; /* the next capture re-mounts (event-driven) */
+}
+
 /* Writes the M1 launcher index (launcher.md §4.2.1): apps.txt holds
  * one app id per line, apps.meta holds id TAB name TAB v|w. Scans the
  * docs layout apps/<slug>/<slug>.rom; the metadata comes from the
@@ -641,6 +674,7 @@ shell_boot_vm2(const char *rom_path, const char *slug)
 		core_set_file_root(volume.workspace);
 	}
 	snprintf(current_ctx, sizeof(current_ctx), "%s", slug ? slug : "launcher");
+	context_mount(); /* the session-scoped sys/context views (CE10) */
 	if(volvelle_screen_apply(screen))
 		screen_resize(volvelle_screen_pane_width(screen),
 			volvelle_screen_pane_height(screen));
@@ -905,6 +939,8 @@ main(int argc, char **argv)
 		return 1;
 	}
 	core_set_console_transport(&e1_transport);
+	cx_init(&context);
+	core_set_capture(context_capture, NULL);
 
 	/* Size the VMs to the host display surface before they boot, so
 	 * GUI ROMs that probe .Screen/width at reset lay out to it. The
@@ -1008,12 +1044,14 @@ main(int argc, char **argv)
 		pointer_drain();
 		controls_dispatch();
 		e1_step();
+		if(context.dirty) context_mount();
 		{
 			static uint32_t next_clock_us;
 			const uint64_t now = foreground->time_us();
 			if(now >= next_clock_us) {
 				open_deliver();
 				sys_state_refresh();
+				context_mount();
 				next_clock_us = (uint32_t)(now + 1000000u);
 			}
 		}
