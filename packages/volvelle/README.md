@@ -8,6 +8,9 @@ states the architecture; this README records the implementation status.
 
 - The lifecycle ABI 2 manifest: GUI class, resumable, pointer events,
   `.rom` opener, tick interval 20 ms.
+- The system chrome ROMs (status, launcher) assembled on the host with the
+  vendored stock uxnasm and embedded in the ELF at build time. The app
+  serves them through the synthetic `sys/roms/` tree paths.
 - Single-ROM mode: `volvelle <path>` boots the ROM in the portable core
   (`uxn2_core.c`), binds the ROM's directory as the working root, and
   delivers argv through the canonical Console stream framing.
