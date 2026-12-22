@@ -310,6 +310,7 @@ sys_state_refresh(void)
 }
 
 void strip_set_file_root(const char *root);
+static void open_deliver(void);
 static bool shell_home(void);
 static bool materialize_rom(const volvelle_embedded_rom_t *rom, char *out, size_t capacity);
 static bool shell_boot_vm2(const char *rom_path, const char *slug);
@@ -505,8 +506,9 @@ session_continue(void)
 		}
 		/* Resume is a wake: re-read the watched sys/ state files,
 		 * clear held state, deliver any pending open file, and submit
-		 * a full frame. The open-file delivery is bring-up work. */
+		 * a full frame, and deliver any pending open request. */
 		volvelle_screen_invalidate(screen);
+		open_deliver();
 		screen_reqdraw = 1;
 		controls_dispatch();
 	}
@@ -646,6 +648,163 @@ shell_boot_vm2(const char *rom_path, const char *slug)
 	return !dev[0x0f];
 }
 
+/* Registers the app as a plumb target (doc/design/plumb.md on the
+ * plumb branch): the `volvelle` name maps to the data root, so the
+ * dispatcher stages `open` requests there. Only-if-absent: the
+ * operator's edits to /.plumb/targets win. Degrades silently when the
+ * default volume carries no plumb root (the service is absent). */
+static void
+plumb_register_target(void)
+{
+	char path[SOLAR_OS_NATIVE_FS_PATH_MAX + 1];
+	char body[2048];
+	size_t size = 0;
+	char line[180];
+	if(!plumb || !fs_service) return;
+	if(fs_service->resolve("/", ".plumb/targets", path, sizeof(path)) !=
+		SOLAR_OS_NATIVE_OK)
+		return;
+	if(fs_service->read(path, body, sizeof(body) - 1, &size) !=
+		SOLAR_OS_NATIVE_OK) {
+		/* No registry yet: the dispatcher seeds defaults on start. Do
+		 * not create it here; an absent root means the service has
+		 * never run, and producers report that (no bootstrap). */
+		return;
+	}
+	body[size] = '\0';
+	{
+		char *cursor = body;
+		while(cursor && *cursor) {
+			char *nl = strchr(cursor, '\n');
+			if(strncmp(cursor, "volvelle ", 9) == 0) return; /* registered */
+			cursor = nl ? nl + 1 : NULL;
+		}
+	}
+	if(snprintf(line, sizeof(line), "%s %s\n", "volvelle", volume.workspace) < 0)
+		return;
+	if(size + strlen(line) >= sizeof(body)) return;
+	memcpy(body + size, line, strlen(line) + 1);
+	(void)fs_service->write(path, body, size + strlen(line), false);
+}
+
+/* Claims and delivers one pending `open` request (SPEC.md §6.3): at
+ * boot, at resume, and on the slow tick. The claim renames before the
+ * read; the request applies to the foreground ROM at its next boot,
+ * where it wins over state restoration once. A request for the
+ * currently running ROM restarts it with the request in place. */
+static void
+open_deliver(void)
+{
+	char staged[SOLAR_OS_NATIVE_FS_PATH_MAX + 1];
+	char claim[SOLAR_OS_NATIVE_FS_PATH_MAX + 1];
+	char bytes[2049];
+	size_t size = 0;
+	if(!fs_service) return;
+	if(fs_service->resolve(volume.workspace, "open", staged,
+		sizeof(staged)) != SOLAR_OS_NATIVE_OK)
+		return;
+	{
+		bool exists = false;
+		if(!fs_service->exists || fs_service->exists(staged, &exists) !=
+			SOLAR_OS_NATIVE_OK || !exists)
+			return;
+	}
+	{
+		char *dot = strrchr(staged, '/');
+		if(!dot) return;
+		if(snprintf(claim, sizeof(claim), "%.*s/open.claim",
+			(int)(dot - staged), staged) < 0)
+			return;
+	}
+	/* Rename before the read closes the staging race. */
+	if(fs_service->rename(staged, claim) != SOLAR_OS_NATIVE_OK) return;
+	if(fs_service->read(claim, bytes, sizeof(bytes) - 1, &size) !=
+		SOLAR_OS_NATIVE_OK) {
+		(void)fs_service->remove(claim, false);
+		return;
+	}
+	(void)fs_service->remove(claim, false);
+	bytes[size] = '\0';
+	{
+		/* The host-written open request carries the resolved `path`.
+		 * Volvelle routes it to the app that owns the file: a path
+		 * under apps/<slug>/ (ROM-relative or workspace-absolute)
+		 * delivers into that app's root, where it applies at the
+		 * app's next boot; the running app restarts with it. A path
+		 * the install tree does not own drops with a host log. */
+		const char *line = bytes;
+		bool routed = false;
+		char target_root[SOLAR_OS_NATIVE_FS_PATH_MAX + 1];
+		char owner[12];
+		owner[0] = '\0';
+		while(line && *line && !routed) {
+			const char *nl = strchr(line, '\n');
+			const size_t len = nl ? (size_t)(nl - line) : strlen(line);
+			if(len > 5 && strncmp(line, "path:", 5) == 0) {
+				const char *value = line + 5;
+				size_t vlen = len - 5;
+				char resolved[SOLAR_OS_NATIVE_FS_PATH_MAX + 1];
+				const char *apps = NULL;
+				while(vlen && (*value == ' ' || *value == '\t')) {
+					++value; --vlen;
+				}
+				if(vlen >= sizeof(resolved)) break;
+				memcpy(resolved, value, vlen);
+				resolved[vlen] = '\0';
+				/* Workspace-absolute paths strip to ROM space. */
+				{
+					const size_t root_len = strlen(volume.workspace);
+					if(strncmp(resolved, volume.workspace, root_len) == 0 &&
+						resolved[root_len] == '/')
+						memmove(resolved, resolved + root_len + 1,
+							strlen(resolved) - root_len);
+				}
+				apps = strncmp(resolved, "apps/", 5) == 0
+					? resolved + 5 : NULL;
+				if(apps) {
+					const char *slash = strchr(apps, '/');
+					const size_t slug_len = slash ? (size_t)(slash - apps) : 0;
+					if(slug_len > 0 && slug_len < sizeof(owner)) {
+						memcpy(owner, apps, slug_len);
+						owner[slug_len] = '\0';
+						if(fs_service->resolve(volume.workspace, "apps",
+							target_root, sizeof(target_root)) ==
+							SOLAR_OS_NATIVE_OK &&
+							fs_service->join(target_root, owner, target_root,
+								sizeof(target_root)) == SOLAR_OS_NATIVE_OK)
+							routed = true;
+					}
+				}
+			}
+			line = nl ? nl + 1 : NULL;
+		}
+		if(!routed) {
+			host->write_utf8("open: no owning app\n", 20);
+			return;
+		}
+		{
+			char open_path[SOLAR_OS_NATIVE_FS_PATH_MAX + 1];
+			if(fs_service->resolve(target_root, "open", open_path,
+				sizeof(open_path)) == SOLAR_OS_NATIVE_OK)
+				(void)fs_service->write(open_path, bytes, size, false);
+		}
+		/* The running app restarts with the request in place; an
+		 * installed app applies it at its next launch. */
+		if(owner[0] && strcmp(owner, current_ctx) == 0) {
+			char rom_path[SOLAR_OS_NATIVE_FS_PATH_MAX + 1];
+			char dotted[192];
+			if(fs_service->resolve(volume.workspace, "apps", rom_path,
+				sizeof(rom_path)) == SOLAR_OS_NATIVE_OK &&
+				fs_service->join(rom_path, owner, rom_path,
+					sizeof(rom_path)) == SOLAR_OS_NATIVE_OK &&
+				snprintf(dotted, sizeof(dotted), "%s.rom", owner) > 0 &&
+				fs_service->resolve(rom_path, dotted, rom_path,
+					sizeof(rom_path)) == SOLAR_OS_NATIVE_OK)
+				(void)shell_boot_vm2(rom_path, owner);
+		}
+	}
+}
+
 /* Consumes the launcher's `launch` contract file (launcher.md §4.2.1):
  * the ROM writes the app id, the host swaps VM #2 into
  * apps/<slug>/<slug>.rom with its per-slug working root, and drains the
@@ -758,6 +917,8 @@ main(int argc, char **argv)
 	/* Full-shell mode boots the status strip first (VM #1). A strip
 	 * that halts at boot disables itself; the host reboots it
 	 * defensively later (launcher.md §1.1). */
+	plumb_register_target();
+	open_deliver();
 	sys_state_refresh();
 	if(!single_rom) {
 		strip_set_file_root(volume.workspace); /* chrome: the full tree */
@@ -851,6 +1012,7 @@ main(int argc, char **argv)
 			static uint32_t next_clock_us;
 			const uint64_t now = foreground->time_us();
 			if(now >= next_clock_us) {
+				open_deliver();
 				sys_state_refresh();
 				next_clock_us = (uint32_t)(now + 1000000u);
 			}

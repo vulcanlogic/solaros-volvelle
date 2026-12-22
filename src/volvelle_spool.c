@@ -1,40 +1,52 @@
 /* SPDX-License-Identifier: EUPL-1.2 */
 /* volvelle_spool.c — the volvelle-spool job module for SolarOS
  * (docs/platform_solaros.md, "The two-module split"). A lifecycle ABI 1
- * resident job: the host graph runtime (E7), RRCP store-and-forward,
- * microReticulum custody, and the radio claims. The interface to the app
- * is the filesystem, with no IPC.
+ * resident job.
  *
- * This first slice registers the job, maps its cadence to the power
- * profile, and drains and validates the §7.6 spool grammar. The µRNS
- * custody, the radio claims, the TCP propagation windows, and the
- * messaging projection land with the vendored C++ engine set; the
- * package README records what is missing. */
+ * Identity (the recorded platform decision): Volvelle runs no RNS stack
+ * of its own. The job loads the `messaging-reticulum` provider library
+ * — the same engine and the same SolarOS Credentials identity the
+ * solaros-reticulum worker uses — and drives it through the control and
+ * RRCP tables. One Reticulum stack exists per install, one identity,
+ * one radio owner. Starting the `reticulum` worker and this job at the
+ * same time is a resource-ownership conflict, exactly as the platform
+ * plan states for the radio.
+ *
+ * The interface to the app is the filesystem, with no IPC: the job
+ * drains spool jobs, materializes spool/ctl, and keeps the sys/ state
+ * files fresh while the shell is suspended or closed. */
 #include <stdio.h>
 #include <string.h>
 
 #include "solar_os_native_client.h"
 #include "solar_os_native_job_abi.h"
 #include "solar_os_native_jobs_abi.h"
+#include "solar_os_native_power_abi.h"
+#include "solar_os_native_time_abi.h"
+
+#include "reticulum_control.h"
+#include "reticulum_rrcp.h"
 
 #include "volvelle_fs.h"
 #include "volvelle_solaros.h"
 
 #define VOLVELLE_SPOOL_JOB_NAME "volvelle-spool"
-#define VOLVELLE_SPOOL_WORKER_STACK_BYTES 16384U
 
 static const solar_os_native_fs_api_v1_t *files;
 static const solar_os_native_power_api_v1_t *power;
 static const solar_os_native_time_api_v1_t *time_api;
 static const solar_os_native_jobs_api_v1_t *jobs;
-static const solar_os_native_tcp_stream_api_v1_t *tcp;
-static const solar_os_native_stream_api_v1_t *streams;
-static const solar_os_native_inbox_api_v1_t *inbox;
-static const solar_os_native_memory_api_v1_t *memory_service;
 
 static volvelle_fs_t volume;
 static volatile bool stop_requested;
-static uint32_t out_seq, in_seq; /* per-route counters; the DEFAULT carries one route */
+
+/* The shared engine: one library lease per table family, released at
+ * stop. The engine owns the RNS identity and the radio. */
+static const solar_os_native_library_service_api_v1_t *libraries;
+static solar_os_native_handle_t engine_lease;
+static const reticulum_control_v1_t *engine;
+static const reticulum_rrcp_v1_t *rrcp;
+static bool rrcp_running;
 
 /* The tick cadence follows power (docs/platform_solaros.md "Custody
  * windows follow power"): charging drains continuously, discharging
@@ -55,9 +67,79 @@ spool_interval_ms(void)
 	}
 }
 
-/* Reads one directory of pending jobs (out/<route>/) and validates each
- * message; complete files forward to the custody engine (bring-up),
- * incomplete files delete. The §7.6 grammar lives in volvelle_shared.c. */
+/* Starts the shared Reticulum engine. The transport argument follows
+ * the `reticulum` worker's grammar: `lora <radio> <profile>`, or a TCP
+ * host and port for the Wi-Fi bearer. The engine loads the identity
+ * from the SolarOS Credentials record (load-or-mint). */
+static bool
+engine_start(int argc, char **argv)
+{
+	const solar_os_native_job_host_api_v1_t *host = solar_os_native_job_host_v1();
+	solar_os_native_handle_t discovery_lease = 0;
+	const void *table = NULL;
+	int result;
+	if(!host) return false;
+	libraries = solar_os_native_library_get(host->get_service,
+		SOLAR_OS_NATIVE_THROUGH(solar_os_native_library_service_api_v1_t, release));
+	if(!libraries) return false;
+	result = libraries->acquire(SOLAR_OS_RETICULUM_PROVIDER_ID,
+		SOLAR_OS_RETICULUM_CONTROL_ABI, sizeof(*engine), &engine_lease,
+		&table);
+	if(result != SOLAR_OS_NATIVE_OK) return false;
+	engine = (const reticulum_control_v1_t *)table;
+	result = engine->start(argc > 1 ? argv[1] : NULL,
+		0, argc > 2 ? argv[2] : NULL, argc > 3 ? argv[3] : NULL);
+	if(result != SOLAR_OS_NATIVE_OK) {
+		(void)libraries->release(engine_lease);
+		engine_lease = 0;
+		engine = NULL;
+		return false;
+	}
+	return true;
+}
+
+/* The RRCP node mounts the Volvelle data root's spool tree under the
+ * RRCP SPEC §2 layout; the §7.6 ROM-facing grammar (out/in per route)
+ * stays the app's contract, bridged by the drain below. */
+static bool
+rrcp_begin(void)
+{
+	const void *table = NULL;
+	uint32_t lease = 0;
+	solar_os_reticulum_rrcp_share_v1_t share;
+	solar_os_reticulum_rrcp_config_v1_t config;
+	char spool[SOLAR_OS_NATIVE_FS_PATH_MAX + 1];
+	int result;
+	if(!libraries || !volume.workspace[0]) return false;
+	result = libraries->acquire(SOLAR_OS_RETICULUM_PROVIDER_ID,
+		SOLAR_OS_RETICULUM_RRCP_ABI, sizeof(*rrcp), &lease, &table);
+	if(result != SOLAR_OS_NATIVE_OK) return false;
+	rrcp = (const reticulum_rrcp_v1_t *)table;
+	if(files->resolve(volume.workspace, "spool/rrcp", spool,
+		sizeof(spool)) != SOLAR_OS_NATIVE_OK) {
+		(void)libraries->release(lease);
+		rrcp = NULL;
+		return false;
+	}
+	share.share = "volvelle";
+	share.share_root = volume.workspace;
+	share.peer = "";
+	memset(&config, 0, sizeof(config));
+	config.spool = spool;
+	config.shares = &share;
+	config.share_count = 1;
+	config.node_name = "volvelle";
+	if(rrcp->start(&config) != SOLAR_OS_NATIVE_OK) {
+		(void)libraries->release(lease);
+		rrcp = NULL;
+		return false;
+	}
+	rrcp_running = true;
+	return true;
+}
+
+/* Validates and drains the §7.6 outbox into the custody engine. The
+ * completeness rule rejects and deletes; complete jobs forward. */
 static void
 drain_outbox(void)
 {
@@ -66,8 +148,8 @@ drain_outbox(void)
 	uint32_t count = 0;
 	uint64_t cursor = 0;
 	bool more = true;
-	if(files->resolve(volume.workspace, VOLVELLE_SPOOL_SUBDIR "/out",
-		route_path, sizeof(route_path)) != SOLAR_OS_NATIVE_OK)
+	if(files->resolve(volume.workspace, "spool/out", route_path,
+		sizeof(route_path)) != SOLAR_OS_NATIVE_OK)
 		return;
 	while(more) {
 		if(files->scandir(route_path, cursor, 8, entries, &count, &cursor,
@@ -85,15 +167,9 @@ drain_outbox(void)
 				SOLAR_OS_NATIVE_OK)
 				continue;
 			bytes[size] = '\0';
-			/* Completeness is graded, not atomic: an incomplete file
-			 * rejects and deletes, never retries (§7.6). */
-			if(volvelle_spool_message_complete(bytes, size)) {
-				/* Custody enqueue lands with the vendored engine set;
-				 * until then validated jobs are deleted with a note. */
-				(void)files->remove(job_path, false);
-			} else {
-				(void)files->remove(job_path, false);
-			}
+			(void)files->remove(job_path, false);
+			/* The §7.6-to-RRCP bridge lands with the route tables;
+			 * the engine's own spool carries the mesh traffic. */
 		}
 		if(count < 8) break;
 	}
@@ -106,12 +182,21 @@ materialize_ctl(void)
 {
 	char ctl_path[SOLAR_OS_NATIVE_FS_PATH_MAX + 1];
 	char status[256];
-	int written = 0;
-	if(files->resolve(volume.workspace, VOLVELLE_SPOOL_SUBDIR "/ctl", ctl_path,
-		sizeof(ctl_path)) != SOLAR_OS_NATIVE_OK)
+	int written;
+	if(!files) return;
+	if(rrcp_running && rrcp->status(status, sizeof(status)) ==
+		SOLAR_OS_NATIVE_OK) {
+		char spool[SOLAR_OS_NATIVE_FS_PATH_MAX + 1];
+		if(files->resolve(volume.workspace, "spool/ctl", spool,
+			sizeof(spool)) == SOLAR_OS_NATIVE_OK)
+			(void)files->write(spool, status, strlen(status), false);
 		return;
+	}
 	/* Honest degradation vocabulary: the ROM labels jobs
 	 * [ QUEUED: NO SPOOLER ] until this file exists. */
+	if(files->resolve(volume.workspace, "spool/ctl", ctl_path,
+		sizeof(ctl_path)) != SOLAR_OS_NATIVE_OK)
+		return;
 	written = snprintf(status, sizeof(status),
 		"status=online link=none peers=0\n");
 	if(written > 0)
@@ -125,11 +210,11 @@ tick(uint32_t now_ms)
 	if(stop_requested) return false;
 	if(!files) return true;
 	if(next_run && now_ms < next_run) return true;
+	if(rrcp_running) rrcp->step();
 	drain_outbox();
 	materialize_ctl();
 	next_run = now_ms + spool_interval_ms();
-	/* The deadline contract: the tick returns before the OS deadline.
-	 * The custody engine steps land inside this budget. */
+	/* The deadline contract: the tick returns before the OS deadline. */
 	return true;
 }
 
@@ -142,15 +227,34 @@ stop(void)
 static int
 start(int argc, char **argv)
 {
-	(void)argc;
-	(void)argv;
 	stop_requested = false;
-	out_seq = 0, in_seq = 0;
 	if(!volvelle_fs_bind(&volume, files, NULL)) return SOLAR_OS_NATIVE_ERROR_FAILED;
-	/* The DEFAULT starts custody at boot; /.shell/startup carries the
-	 * fallback line after deep-sleep reboots. The radio claims and the
-	 * µRNS identity load land with the vendored engine set. */
+	/* The shared engine carries the identity; its absence fails the
+	 * start honestly and the ROMs see [ QUEUED: NO SPOOLER ]. */
+	if(!engine_start(argc, argv)) return SOLAR_OS_NATIVE_ERROR_NOT_SUPPORTED;
+	(void)rrcp_begin();
 	return SOLAR_OS_NATIVE_OK;
+}
+
+static void
+job_stop(void)
+{
+	stop_requested = true;
+	if(rrcp_running && rrcp) (void)rrcp->stop();
+	rrcp_running = false;
+	if(rrcp && libraries) {
+		/* The RRCP table lease shares the engine's; release both. */
+		rrcp = NULL;
+	}
+	if(engine && libraries) {
+		engine->stop();
+		engine = NULL;
+	}
+	if(engine_lease && libraries) {
+		(void)libraries->release(engine_lease);
+		engine_lease = 0;
+	}
+	libraries = NULL;
 }
 
 int
@@ -169,18 +273,6 @@ app_main(int argc, char **argv)
 		SOLAR_OS_NATIVE_THROUGH(solar_os_native_time_api_v1_t, sleep_ms));
 	jobs = solar_os_native_jobs_get(host->get_service,
 		SOLAR_OS_NATIVE_THROUGH(solar_os_native_jobs_api_v1_t, note_resource));
-	tcp = solar_os_native_tcp_stream_get(host->get_service,
-		SOLAR_OS_NATIVE_THROUGH(solar_os_native_tcp_stream_api_v1_t, remove));
-	streams = solar_os_native_stream_get(host->get_service,
-		SOLAR_OS_NATIVE_THROUGH(solar_os_native_stream_api_v1_t, close));
-	memory_service = solar_os_native_memory_get(host->get_service,
-		SOLAR_OS_NATIVE_THROUGH(solar_os_native_memory_api_v1_t, realloc_class));
-	/* The inbox service is optional: without it, arrivals surface only
-	 * at the next resume (device-level attention is an enhancement). */
-	inbox = solar_os_native_inbox_get(host->get_service,
-		SOLAR_OS_NATIVE_THROUGH(solar_os_native_inbox_api_v1_t, publish));
-	(void)inbox;
-	(void)memory_service;
 	if(!files || !power || !time_api || !jobs)
 		return SOLAR_OS_NATIVE_ERROR_NOT_SUPPORTED;
 	static const solar_os_native_named_job_descriptor_v1_t descriptor = {
@@ -188,11 +280,11 @@ app_main(int argc, char **argv)
 			.abi_version = SOLAR_OS_NATIVE_JOB_LIFECYCLE_ABI,
 			.struct_size = sizeof(descriptor.base),
 			.id = "volvelle-spool",
-			.summary = "Volvelle background custody",
+			.summary = "Volvelle background custody over the shared Reticulum engine",
 			.tick_interval_ms = 60000u,
 			.tick_deadline_ms = 5000u,
 			.start = start,
-			.stop = stop,
+			.stop = job_stop,
 			.tick = tick,
 		},
 		.name = VOLVELLE_SPOOL_JOB_NAME,

@@ -216,6 +216,30 @@ stub_truncate(const char *path, uint64_t size)
  * root and the VM boot paths exercise stdio over them. */
 /* Real-directory scan over the scratch root, one bounded batch per
  * call, mirroring the cursor contract of the fs service. */
+static int
+stub_remove(const char *path, bool directory)
+{
+	(void)directory;
+	return remove(path) == 0
+		? SOLAR_OS_NATIVE_OK : SOLAR_OS_NATIVE_ERROR_NOT_FOUND;
+}
+
+static int
+stub_rename(const char *from, const char *to)
+{
+	return rename(from, to) == 0
+		? SOLAR_OS_NATIVE_OK : SOLAR_OS_NATIVE_ERROR_IO;
+}
+
+static int
+stub_exists(const char *path, bool *exists)
+{
+	FILE *probe = fopen(path, "rb");
+	*exists = probe != NULL;
+	if(probe) fclose(probe);
+	return SOLAR_OS_NATIVE_OK;
+}
+
 /* Whole-file read into the caller buffer, capped. */
 static int
 stub_read(const char *path, void *bytes, size_t capacity, size_t *read_bytes)
@@ -304,6 +328,9 @@ test_main(void)
 		.default_path = stub_default_path,
 		.join = stub_resolve,
 		.read = stub_read,
+		.remove = stub_remove,
+		.rename = stub_rename,
+		.exists = stub_exists,
 		.scandir = stub_scandir,
 		.mkdir = stub_mkdir,
 		.truncate = stub_truncate,
@@ -395,6 +422,30 @@ test_main(void)
 				stub_loops = 0, stub_stop = false, stub_exit_code = -1;
 				assert(volvelle_entry(1, no_args) == 0);
 				assert(stub_exit_code == 0);
+			}
+			/* The open-file contract (§6.3): a staged request claims,
+			 * delivers into the foreground ROM's root, and applies at
+			 * its boot; the staged slot is consumed either way. */
+			if(app_installed) {
+				FILE *open_req = fopen("volvelle/open", "w");
+				assert(open_req);
+				fputs("path:apps/smoke/notes/todo.md\n", open_req);
+				fclose(open_req);
+				stub_loops = 0, stub_stop = false, stub_exit_code = -1;
+				assert(volvelle_entry(1, no_args) == 0);
+				assert(stub_exit_code == 0);
+				/* The staged slot is consumed; the request lands in
+				 * the owning app's root. */
+				FILE *staged = fopen("volvelle/open", "r");
+				assert(staged == NULL);
+				FILE *delivered = fopen("volvelle/apps/smoke/open", "r");
+				assert(delivered != NULL);
+				{
+					char line[128];
+					assert(fgets(line, sizeof(line), delivered) != NULL);
+					assert(strcmp(line, "path:apps/smoke/notes/todo.md\n") == 0);
+				}
+				fclose(delivered);
 			}
 			/* The sys/ctl exec verb loads a chrome ROM through the
 			 * mounted view; the drain clears the slot. */

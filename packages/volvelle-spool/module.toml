@@ -10,7 +10,14 @@ lifecycle_abi = 1
 minimum_host_api_size = 24
 required_capabilities = ["psram"]
 artifact = "volvelle-spool.job.elf"
-dependencies = [{ id = "messaging-volvelle", version = "0.1.0" }]
+# The shared Reticulum engine: one stack and one identity per install,
+# owned by the messaging-reticulum provider (the SolarOS Credentials
+# record). The volvelle-spool job drives that engine; it never runs a
+# second RNS stack.
+dependencies = [
+    { id = "messaging-reticulum", version = "0.5.2" },
+    { id = "messaging-volvelle", version = "0.1.0" },
+]
 required_services = [
     { name = "memory", abi = 1, minimum_struct_size = 60 },
     { name = "thread", abi = 1, minimum_struct_size = 68 },
