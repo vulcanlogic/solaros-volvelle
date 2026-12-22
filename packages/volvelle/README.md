@@ -17,11 +17,12 @@ The app hosts two Uxn VMs as guest state inside one resumable session. VM #1 run
 - The `sys/plumb` seam to the SolarOS plumb service, with the workspace-rooted path translation and the containment check.
 - The suspend and resume duty: transport close, held-input clear, full frame submit.
 - The system chrome ROMs assembled on the host with the vendored stock `uxnasm`, embedded in the ELF, and served through the `sys/roms/` tree paths.
+- VM #1, the status strip, and the dual-viewport composite, sized from the host display surface.
+- Full-shell launch mode: the launcher as VM #2, the M1 index (apps.txt, apps.meta) written from the install scan, the `launch` contract swap, and the per-slug working roots.
 
 ## Not implemented yet
 
-- VM #1, the status strip, and the dual-viewport composite.
-- Full-shell launch mode: the launcher as VM #2, the per-slug working roots, and the `sys/` mounts.
+- The `sys/` mounts and the per-ROM `sys/` views.
 - Factotum VFS over the File device.
 - The context engine and the notification cadence.
 - The E2 change wake and the `sys/config/` projection switch.
