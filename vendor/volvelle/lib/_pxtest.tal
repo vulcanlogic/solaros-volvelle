@@ -1,0 +1,57 @@
+( SPDX-License-Identifier: EUPL-1.2 )
+( px/text-prop isolation — scratch, not part of the corpus )
+|00 @System &vector $2 &expansion $2 &wst $1 &rst $1 &meta $2 &r $2 &g $2 &b $2 &debug $1 &state $1
+|20 @Screen &vector $2 &width $2 &height $2 &auto $1 &pad $1 &x $2 &y $2 &addr $2 &pixel $1 &sprite $1
+|80 @Controller &vector $2 &button $1 &key $1
+|90 @Mouse &vector $2 &x $2 &y $2 &state $1 &pad $3 &scrollx $2 &scrolly $2
+|a0 @File &vector $2 &success $2 &stat $2 &delete $1 &append $1 &name $2 &length $2 &read $2 &write $2
+
+|0000 @ui-zp
+	&form* $2
+	&focus* $2
+	&title* $2
+	&hints* $2
+	&toast* $2
+	&toast-ttl $1
+	&dirty $1
+	&scroll-y $2
+	&off-x $2
+	&off-y $2
+	&ptr-down $1
+	&ptr-hold $1
+	&ptr-drag $1
+	&down-x* $2
+	&down-y* $2
+	&last-y* $2
+	&ctx-open $1
+	&font-scale $1
+	&cell-w $1
+	&cell-h $1
+	&widget-h $1
+	&inter $1
+
+|0100 ( -> )
+	#0f0f .System/r DEO2
+	#0f0f .System/g DEO2
+	#0f0f .System/b DEO2
+	#0140 .Screen/width DEO2
+	#00f0 .Screen/height DEO2
+	;on-reset .Screen/vector DEO2
+BRK
+
+@on-reset ( -> )
+	#0000 #0000 ;hints ui/init
+	( px/text-prop "ab" at px (40, 40) ink 1 )
+	;s-ab #0028 #0028 #08 #01 px/text-prop
+	( the batched band fill: 8,60 → 96x16 paper )
+	#0008 #003c #0060 #0010 #00 px/fill-band
+BRK
+
+@hints "x 00
+@s-ab "ab 00
+
+@on-save ( -> ) JMP2r
+
+~tap.tal
+~ui/all.tal
+~pxdraw.tal

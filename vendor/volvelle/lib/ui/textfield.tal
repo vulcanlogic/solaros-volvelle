@@ -1,0 +1,21 @@
+( Volvelle UI Toolkit — textfield widget. editable string input: dotted underline, mono content, caret. )
+( SPDX-License-Identifier: EUPL-1.2 )
+@ui/t-text ( type -- )
+	POP
+	( editable text: PalmOS dotted underline, mono content, caret on the line )
+	STH2kr #0002 ADD2 LDA #00 SWP ui/col-px
+	;&vrow LDA #00 SWP ui/row-px .ui-zp/widget-h LDZ #00 SWP #0001 SUB2 ADD2
+	;&w-fit LDA #00 SWP ui/col-px
+	#02
+	draw/dotline
+	STH2kr #0004 ADD2 LDA2 #0003 ADD2
+	STH2kr #0002 ADD2 LDA INC ;&vrow LDA ;&w-fit LDA #02 SUB ;&fg LDA draw/text-mono
+	.ui-zp/focus* LDZ2 STH2kr EQU2 #00 EQU ?&done-t-text
+	STH2kr #0002 ADD2 LDA INC #00 SWP ui/col-px
+	STH2kr #0004 ADD2 LDA2 #0003 ADD2 str/len .ui-zp/cell-w LDZ #00 SWP MUL2 ADD2
+	;&vrow LDA #00 SWP ui/row-px #0004 ADD2
+	.ui-zp/widget-h LDZ #06 SUB #00 SWP #01 draw/vline
+	&done-t-text
+	POP2r
+JMP2r
+

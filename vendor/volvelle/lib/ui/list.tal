@@ -1,0 +1,146 @@
+( Volvelle UI Toolkit — list widget. cycleable item selector with sibling-band pagination clamp. )
+( SPDX-License-Identifier: EUPL-1.2 )
+@ui/t-list ( type -- )
+	POP
+	( data* points to [ count[1] selected[1] items-list* flags-list* ]; )
+	( renders up to ten 16px rows, inverted pill on the selected item, and )
+	( an accent ! badge for items whose flag byte is set (e.g. apps that )
+	( are not made for Volvelle) )
+	STH2kr #0004 ADD2 LDA2 ;&tl-rec STA2
+	;&tl-rec LDA2 LDA ;&tl-count STA
+	;&tl-rec LDA2 INC2 LDA ;&tl-sel STA
+	;&tl-rec LDA2 INC2 INC2 LDA2 ;&tl-items STA2
+	;&tl-rec LDA2 INC2 INC2 INC2 INC2 LDA2 ;&tl-flags STA2
+	;&tl-count LDA #00 EQU ?&tl-done
+	( visible rows: viewport rows minus this widget's row, minus the
+	  bottom bar row — lists never paint into the chrome; capped at )
+	( the visible cap: the last relative row the list may paint â
+	  the viewport band minus the bar, clamped to the next widget's
+	  row so the list never paints into a sibling )
+	( visible items: the pixel band below the list origin in item rows
+	  — item pitch is one grid row, but compact interactive widgets sit
+	  two grid rows apart, so the band divider converts )
+	.Screen/height DEI2 ui/rows-of .ui-zp/cell-h LDZ #00 SWP MUL2
+	.ui-zp/widget-h LDZ #00 SWP SUB2
+	;&vrow LDA #00 SWP .ui-zp/cell-h LDZ #00 SWP MUL2 SUB2
+	.ui-zp/cell-h LDZ #00 SWP ui/div16
+	NIP ;&tl-cap STA
+	STH2kr #000c ADD2 LDAk #00 EQU ?&tl-cap-noext
+	STH2kr #000c ADD2 INC LDA ;&tl-nxt STA
+	( drop the LDAk-kept next-descriptor pointer: every path through
+	  this block must leave the stack exactly as it found it, or the
+	  widget walk derails — this leak once skipped the next header )
+	POP2
+	( clamp: items — the lesser of the band items and the item capacity
+	  of the grid rows up to the next widget. byte math only, the row
+	  read straight from the descriptor: neither path pops anything it
+	  did not push, so the walk pointer below can never be eaten )
+	;&tl-nxt LDA
+	STH2kr #0001 ADD2 LDA
+	SUB #01 SUB
+	.ui-zp/inter LDZ MUL
+	DUP ;&tl-cap LDA GTH ?&tl-cap-take
+	;&tl-cap STA
+	!&tl-cap-done
+	&tl-cap-take
+	POP ;&tl-cap LDA
+	!&tl-cap-done
+	&tl-cap-noext
+	POP2
+	&tl-cap-done
+	( text width: the fitted width; when the list paginates the last
+	  column is reserved for the page rail — app.md §4.4 )
+	;&w-fit LDA ;&tl-tw STA
+	;&tl-count LDA ;&tl-cap LDA GTH ?&tl-gutter
+	!&tl-tw-done
+	&tl-gutter
+	;&tl-tw LDA #01 SUB ;&tl-tw STA
+	&tl-tw-done
+	( window top: keep the selected row inside the visible viewport )
+	#00 ;&tl-top STA
+	;&tl-sel LDA #00 SWP ;&tl-cap LDA #00 SWP LTH2 ?&tl-win
+	;&tl-sel LDA ;&tl-cap LDA #01 SUB SUB ;&tl-top STA
+	&tl-win
+	( geometry for hit-testing )
+	STH2kr #0001 ADD2 LDA ;&tl-wrow STA
+	STH2kr #0002 ADD2 LDA ;&tl-wcol STA
+	;&tl-top LDA ;&tl-i STA
+	&tl-row
+		;&tl-i LDA #00 SWP ;&tl-count LDA #00 SWP LTH2 ?&tl-wchk
+		!&tl-done
+		&tl-wchk
+		;&tl-i LDA ;&tl-top LDA SUB #00 SWP ;&tl-cap LDA #00 SWP GTH2 ?&tl-done
+		;&vrow LDA ;&tl-i LDA ;&tl-top LDA SUB ADD ;&tl-yr STA
+		;&tl-i LDA ;&tl-sel LDA EQU ?&tl-selrow
+		( plain row: ink text on paper )
+		( clear the row band first: widget-only redraws don't repaint
+		  the paper, so a moved selection would leave its pill behind )
+		;&tl-wcol LDA ;&tl-yr LDA #01 ;&tl-tw LDA #00 draw/fill-cell
+		;&tl-items LDA2 ;&tl-i LDA str/nth
+		;&tl-wcol LDA ;&tl-yr LDA ;&tl-tw LDA #01 draw/text-clip
+		!&tl-next
+		&tl-selrow
+		( selected row: inverted pill with 2px rounded corners —
+		  hig §2.5 soft geometry; paper text )
+		( selected row: rounded ink pill, paper text: hig 2.5 )
+		( the pill: square at compact pitch — a 2px radius on an 8px row
+		  reads as dithering — rounded from standard up )
+		.ui-zp/cell-h LDZ #10 LTH ?&tl-sel-square
+		;&tl-wcol LDA #00 SWP ui/col-px ;&tl-yr LDA #00 SWP ui/row-px
+		;&tl-tw LDA #00 SWP .ui-zp/cell-w LDZ #00 SWP MUL2
+		.ui-zp/cell-h LDZ #00 SWP
+		#01 draw/round-px
+		!&tl-sel-drawn
+		&tl-sel-square
+		;&tl-wcol LDA ;&tl-yr LDA #01 ;&tl-tw LDA #01 draw/fill-cell
+		&tl-sel-drawn
+		;&tl-items LDA2 ;&tl-i LDA str/nth
+		;&tl-wcol LDA ;&tl-yr LDA ;&tl-tw LDA #00 draw/text-clip
+		&tl-next
+		( warning badge for flagged items )
+		;&tl-flags LDA2 ;&tl-i LDA #00 SWP ADD2 LDA #00 EQU ?&tl-adv
+		;&tl-tw LDA ;&tl-wcol LDA ADD #00 SWP
+		ui/col-px #000a SUB2 ( x: right edge minus icon )
+		;&tl-yr LDA #00 SWP ui/row-px .ui-zp/cell-h LDZ #02 SFT #00 SWP ADD2 .Screen/y DEO2
+		.Screen/x DEO2
+		;ui-warn-icn .Screen/addr DEO2
+		;&tl-i LDA ;&tl-sel LDA EQU #03 EOR .Screen/sprite DEO
+		&tl-adv
+		;&tl-i LDA INC ;&tl-i STA
+		!&tl-row
+	&tl-done
+	( page rail: paginated lists show position in a reserved
+	  right-edge cell — a grid-aligned thumb, no scrollbar track )
+	;&tl-count LDA ;&tl-cap LDA GTH ?&tl-rail
+	!&tl-sb-done
+	&tl-rail
+	;&tl-wcol LDA ;&w-fit LDA ADD #01 SUB ;&tl-rc STA
+	( trough: paper over the reserved column )
+	;&tl-rc LDA ;&vrow LDA ;&tl-cap LDA #01 #00 draw/fill-cell
+	( thumb height: cap² / count, at least one cell )
+	;&tl-cap LDA #00 SWP ;&tl-cap LDA #00 SWP MUL2
+	;&tl-count LDA #00 SWP DIV2
+	DUP #00 EQU ?&tl-th-min
+	!&tl-th-store
+	&tl-th-min POP #01
+	&tl-th-store ;&tl-th STA
+	( thumb offset: top × cap / count )
+	;&tl-top LDA #00 SWP ;&tl-cap LDA #00 SWP MUL2
+	;&tl-count LDA #00 SWP DIV2 ;&tl-off STA
+	( keep the thumb inside the track )
+	;&tl-off LDA ;&tl-th LDA ADD ;&tl-cap LDA GTH ?&tl-th-clamp
+	!&tl-rail-draw
+	&tl-th-clamp
+	;&tl-cap LDA ;&tl-th LDA SUB ;&tl-off STA
+	&tl-rail-draw
+	;&tl-rc LDA ;&vrow LDA ;&tl-off LDA ADD ;&tl-th LDA #01 #01 draw/fill-cell
+&tl-sb-done
+POP2r
+JMP2r
+
+( redraw only the list widget after a cursor move — app.md §6: a
+  cursor move repaints the bounded content region, never the screen )
+
+( 8x8 exclamation mark: warning badge for flagged list items )
+@ui-warn-icn
+	18 18 18 18 18 00 18 00

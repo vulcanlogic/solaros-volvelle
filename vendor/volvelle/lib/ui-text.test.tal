@@ -1,0 +1,130 @@
+( SPDX-License-Identifier: EUPL-1.2 )
+( Tap test for lib/ui.tal text drawing after the multi-scale refactor:
+  scale metrics, font routing, glyph-run x/y/cnt bookkeeping, and
+  balanced stacks across the prop, mono, and ink-0 blend paths )
+( Run via the pi-uxn harness: uxn_test lib/ui-text.test.tal )
+
+|00 @System &vector $2 &wst $1 &rst $1 &pad $4 &r $2 &g $2 &b $2 &debug $1 &state $1
+|20 @Screen &vector $2 &width $2 &height $2 &auto $1 &pad $1 &x $2 &y $2 &addr $2 &pixel $1 &sprite $1
+|90 @Mouse &vector $2 &x $2 &y $2 &state $1 &pad $3 &scrollx $2 &scrolly $2
+|80 @Controller &vector $2 &button $1 &key $1
+|a0 @File &vector $2 &success $2 &stat $2 &delete $1 &append $1 &name $2 &length $2 &read $2 &write $2
+|d0 @AgentTest &plan $2 &assert $1 &mark $1 &check $1 &msg $2 &snap $2 &len $2 &done $1
+|0050 @ui-zp
+	&form* $2 ( Active widget descriptor table pointer )
+	&focus* $2 ( Currently focused 12-byte widget descriptor )
+	&title* $2 ( Top bar title string )
+	&hints* $2 ( Bottom bar hint string )
+	&toast* $2 ( Transient toast message pointer, 0 = none )
+	&toast-ttl $1 ( Remaining frames for toast )
+	&dirty $1 ( Bit 0: full/chrome redraw, Bit 1: focus/widget redraw )
+	&scroll-y $2 ( Vertical scroll offset in pixels )
+	&off-x $2 ( Viewport horizontal centering offset )
+	&off-y $2 ( Viewport vertical centering offset )
+	&ptr-down $1 ( Pointer active flag )
+	&ptr-hold $1 ( Frames held without exceeding slop )
+	&ptr-drag $1 ( 1 = gesture locked to vertical scroll )
+	&down-x* $2 ( Pointer down X )
+	&down-y* $2 ( Pointer down Y )
+	&last-y* $2 ( Previous frame Y for scroll delta )
+	&ctx-open $1 ( 1 = bottom contextual action bar active )
+	&font-scale $1 ( Active font zoom step: 0 compact 8x8, 1 standard 8x16, 2 large 16x24 )
+	&cell-w $1 ( Active cell width in px: 8 / 8 / 16 )
+	&cell-h $1 ( Active cell height in px: 8 / 16 / 24 )
+	&widget-h $1 ( Interactive band height: cell-h, doubled at compact )
+	&inter $1 ( Grid rows per interactive band: 2 at compact, else 1 )
+
+( the theme module's state registers: theme/polar, theme/user-pol,
+  theme/user — declared by the consumer, see lib/theme.tal )
+
+
+|0100
+	;tap-init JSR2
+	#000e ;tap-plan JSR2
+
+	#0000 ;title ;hints ;ui/init JSR2
+
+	( scale metrics )
+	.ui-zp/cell-w LDZ #00 SWP #0008 ;s-cellw ;tap-is JSR2
+	.ui-zp/cell-h LDZ #00 SWP #0010 ;s-cellh ;tap-is JSR2
+	( font pointers )
+	;ui/prop-font LDA2 ;font-atlas ;s-prop ;tap-is JSR2
+	;ui/stride LDA2 #0010 ;s-stride ;tap-is JSR2
+
+	( draw a text run: col 4 row 3 max 20 color 1; the run must leave
+  the work stack exactly as it found it )
+	#01 ;tap-mark JSR2
+	.System/wst DEI ;w-before STA
+	;hello #04 #03 #14 #01 ;draw/text-clip JSR2
+	.System/wst DEI ;w-after STA
+	#00 ;tap-check JSR2
+	;w-before LDA ;w-after LDA EQU #00 SWP #0001 ;s-wst ;tap-is JSR2
+
+	( y == row*cell-h; x == col*cell-w advanced past the last glyph;
+  cnt == chars drawn )
+	;draw/y-text-clip LDA2 #0030 ;s-y ;tap-is JSR2
+	;draw/x-text-clip LDA2 #0078 ;s-x ;tap-is JSR2
+	;draw/cnt LDA #00 SWP #000b ;s-cnt ;tap-is JSR2
+
+	( capped run: max 10 chars, mono atlas )
+	#01 ;tap-mark JSR2
+	;hello #04 #05 #0a #01 ;draw/text-mono JSR2
+	#00 ;tap-check JSR2
+	;draw/cnt LDA #00 SWP #000a ;s-cap ;tap-is JSR2
+	;draw/font-text-clip LDA2 ;font-atlas-mono ;s-mono ;tap-is JSR2
+
+	( ink-0 blend path: light-on-dark text keeps the stack balanced too )
+	#01 ;tap-mark JSR2
+	;hello #04 #07 #14 #00 ;draw/text-clip JSR2
+	#00 ;tap-check JSR2
+	;draw/cnt LDA #00 SWP #000b ;s-ink0 ;tap-is JSR2
+
+	( large scale: 16x24 cell, 32-byte glyph stride, half-major runs )
+	#02 ;ui/set-scale JSR2
+	.ui-zp/cell-w LDZ #00 SWP #0010 ;s-cw16 ;tap-is JSR2
+	;ui/stride LDA2 #0030 ;s-str16 ;tap-is JSR2
+	#01 ;tap-mark JSR2
+	;hello #04 #09 #14 #01 ;draw/text-clip JSR2
+	#00 ;tap-check JSR2
+	( x == col*16 advanced past 11 glyphs of 16px )
+	;draw/x-text-clip LDA2 #00f0 ;s-x16 ;tap-is JSR2
+
+	( Nordic letters: the atlas slot-table path must draw them like any
+  ASCII glyph - balanced stack, every char counted, cells advanced )
+	#01 ;ui/set-scale JSR2
+	#01 ;tap-mark JSR2
+	;nordic #04 #03 #14 #01 ;draw/text-clip JSR2
+	#00 ;tap-check JSR2
+	;draw/cnt LDA #00 SWP #0007 ;s-cnt-nordic ;tap-is JSR2
+	;draw/x-text-clip LDA2 #0058 ;s-x-nordic ;tap-is JSR2
+
+	;tap-done JSR2
+BRK
+
+@s-cellw "cellw 00
+@s-cellh "cellh 00
+@s-prop "prop 00
+@s-stride "stride 00
+@s-wst "wst 00
+@s-y "y 00
+@s-x "x 00
+@s-cnt "cnt 00
+@s-cap "cap 00
+@s-mono "mono 00
+@s-ink0 "ink0 00
+@s-cnt-nordic "nordic-cnt 00
+@s-x-nordic "nordic-x 00
+@s-cw16 "cw16 00
+@s-str16 "str16 00
+@s-x16 "x16 00
+@w-before $1
+@w-after $1
+@title "T 00
+@hints "h 00
+@hello "Hello 20 "Atlas 00
+( "Lille ø" - ø as its Latin-1 byte, the assembler is not UTF-8 aware )
+@nordic 4c 69 6c 6c 65 20 f8 00
+@on-save ( -- ) JMP2r
+
+~tap.tal
+~ui/all.tal

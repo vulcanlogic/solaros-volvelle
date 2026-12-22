@@ -1,0 +1,19 @@
+( Volvelle UI Toolkit — label widget. section header: ink text, hairline rule below. )
+( SPDX-License-Identifier: EUPL-1.2 )
+@ui/t-header ( type -- )
+	POP
+	( section header: ink text on paper, hairline rule below — hig §2.5:
+	  solid fills are reserved for selection and focus, never decoration )
+	STH2kr #0004 ADD2 LDA2
+	STH2kr #0002 ADD2 LDA INC ;&vrow LDA ;&w-fit LDA #02 SUB #01 draw/text-clip
+	( fixed rule across the row bottom, color 2 hairline: element
+	  separators are solid; dotted underlines are only for inputs )
+	STH2kr #0002 ADD2 LDA #00 SWP ui/col-px
+	( the rule sits on the row's last pixel: at compact the glyphs fill
+	  the whole cell and a higher line would strike through the text )
+	;&vrow LDA #00 SWP ui/row-px .ui-zp/widget-h LDZ #01 SUB #00 SWP ADD2
+	;&w-fit LDA #00 SWP .ui-zp/cell-w LDZ #00 SWP MUL2
+	#02 draw/hline
+	POP2r
+JMP2r
+

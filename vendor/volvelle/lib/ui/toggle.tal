@@ -1,0 +1,29 @@
+( Volvelle UI Toolkit — toggle widget. boolean checkbox: rounded square, shared check primitive. )
+( SPDX-License-Identifier: EUPL-1.2 )
+@ui/t-toggle ( type -- )
+	POP
+	( checkbox: rounded square + check when on; label two cells in )
+	( box side: cell-h minus 6 (10px at standard), floored at 8 so the
+	  compact step keeps a usable hit target; centered in the cell )
+	.ui-zp/cell-h LDZ #06 SUB DUP #08 LTH ?&box-min
+	!&box-go
+	&box-min POP #08
+	&box-go ;&box-side STA
+	.ui-zp/cell-h LDZ ;&box-side LDA SUB #01 SFT ;&box-off STA
+	STH2kr #0002 ADD2 LDA #00 SWP ui/col-px
+	;&vrow LDA #00 SWP ui/row-px ;&box-off LDA #00 SWP ADD2 .ui-zp/off-y LDZ2 ADD2
+	STH2kr #0004 ADD2 LDA2 LDA
+	STH
+	( frame wants w and h as shorts: widen the side byte twice )
+	;&box-side LDA #00 SWP DUP2 ;&fg LDA draw/frame
+	STHr #00 EQU ?&t-no-check
+	STH2kr #0002 ADD2 LDA #00 SWP ui/col-px
+	;&vrow LDA #00 SWP ui/row-px ;&box-off LDA #00 SWP ADD2 .ui-zp/off-y LDZ2 ADD2
+	;&fg LDA draw/check
+	&t-no-check
+	STH2kr #0006 ADD2 LDA2
+	STH2kr #0002 ADD2 LDA #02 ADD ;&vrow LDA ;&w-fit LDA #03 SUB ;&fg LDA draw/text-clip
+	POP2r
+JMP2r
+
+&box-side $1 &box-off $1

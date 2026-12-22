@@ -1,0 +1,1031 @@
+( Volvelle UI Toolkit — core: viewport state, three-step HIG font
+  zoom, dirty-loop tick, focus ring, event routing, hit-testing,
+  clipboard/plumb commands, kv persistence, and the widget dispatch.
+  Include via lib/ui/all.tal at the tail of the ROM; the consumer
+  includes lib/ui/zeropage.tal before |0100. docs/ui_toolkit.md )
+( SPDX-License-Identifier: EUPL-1.2 )
+( --- Public API --- )
+
+@ui/init ( form* title* hints* -> )
+	.ui-zp/hints* STZ2
+	.ui-zp/title* STZ2
+	.ui-zp/form* STZ2
+	#0000 .ui-zp/scroll-y STZ2
+	#0000 ;ui/split-rec* STA2
+	#00 .ui-zp/ctx-open STZ
+	#00 .ui-zp/toast-ttl STZ
+	( standard scale first: it derives the cell metrics and viewport;
+	  hosts later call ui/set-scale per the sys/ui/font-scale signal )
+	#01 ui/set-scale
+JMP2r
+
+@ui/calc-viewport ( -> )
+	( center the cell grid in the read-back viewport:
+	  off = (dim - rows*cell) / 2 — zero on exact multiples; the dimension
+	  is parked on the return stack across the division )
+	.Screen/width DEI2 DUP2 STH2
+	.ui-zp/cell-w LDZ #00 SWP ui/div16
+	STH2r SWP2 .ui-zp/cell-w LDZ #00 SWP MUL2 SUB2 #01 SFT2 .ui-zp/off-x STZ2
+	.Screen/height DEI2 DUP2 STH2
+	.ui-zp/cell-h LDZ #00 SWP ui/div16
+	STH2r SWP2 .ui-zp/cell-h LDZ #00 SWP MUL2 SUB2 #01 SFT2 .ui-zp/off-y STZ2
+	( HIG Large tier drives split layout: wide when width >= 800 and
+	  height >= 600 — hig.md section 2.1, the normative tier test )
+	( geometry invalidation dismisses an open slip: the card was laid
+	  out against the old viewport/scale — app.md modal discipline )
+	;ui/slip-rec* LDA2 #0000 NEQ2 ?&cv-slip
+	!&cv-go
+	&cv-slip
+	ui/slip-restore
+	&cv-go
+	.Screen/width DEI2 #0320 LTH2 ?&tier-narrow
+	.Screen/height DEI2 #0258 LTH2 ?&tier-narrow
+	#01 ;ui/is-wide STA
+	!&tier-done
+	&tier-narrow
+	#00 ;ui/is-wide STA
+	&tier-done
+	( pane regions default to the full viewport: single-form ROMs are
+	  unaffected; split walks re-set them per pane — ui/split.tal )
+	.ui-zp/off-x LDZ2 ;ui/reg-x* STA2
+	.Screen/width DEI2 ui/cols-of NIP ;ui/reg-cols STA
+	ui/split-reflow
+JMP2r
+
+@ui/focus ( widget* -> )
+	.ui-zp/focus* STZ2
+	#02 .ui-zp/dirty LDZ ORA .ui-zp/dirty STZ
+JMP2r
+
+@ui/mark-dirty ( mask -> )
+	.ui-zp/dirty LDZ ORA .ui-zp/dirty STZ
+JMP2r
+
+@ui/toast ( msg* -> )
+	.ui-zp/toast* STZ2
+	#78 .ui-zp/toast-ttl STZ
+	#01 .ui-zp/dirty LDZ ORA .ui-zp/dirty STZ
+JMP2r
+
+@ui/plumb ( str* path* -> )
+	.File/name DEO2
+	DUP2 str/len .File/length DEO2
+	.File/write DEO2
+JMP2r
+
+( --- Frame Tick & Rendering --- )
+
+@ui/tick ( -> )
+	( resize watch: hosts change Screen/width/height on window resize and
+	  after font-scale changes; re-derive the viewport so cell-derived
+	  chrome follows — docs/hig.md §2.1 )
+	.Screen/width DEI2 ;ui/vp-w LDA2 NEQ2 ?&vp-chg
+	.Screen/height DEI2 ;ui/vp-h LDA2 NEQ2 ?&vp-chg
+	!&vp-ok
+	&vp-chg
+		.Screen/width DEI2 ;ui/vp-w STA2
+		.Screen/height DEI2 ;ui/vp-h STA2
+		ui/calc-viewport
+		#03 .ui-zp/dirty LDZ ORA .ui-zp/dirty STZ
+	&vp-ok
+	( toast countdown: test first so the idle path jumps clean — a DUP
+	  before the zero-test would jump with the copy still on the stack;
+	  expiry marks a full dirty so the next frame restores the bar )
+	.ui-zp/toast-ttl LDZ #00 EQU ?&no-toast
+		.ui-zp/toast-ttl LDZ #01 SUB DUP .ui-zp/toast-ttl STZ
+		#00 NEQ ?&no-toast
+		#01 .ui-zp/dirty LDZ ORA .ui-zp/dirty STZ
+	&no-toast
+
+	.ui-zp/ptr-down LDZ #00 EQU ?&no-hold
+		.ui-zp/ptr-drag LDZ #00 NEQ ?&no-hold
+		.ui-zp/ptr-hold LDZ INC DUP .ui-zp/ptr-hold STZ
+		#18 NEQ ?&no-hold
+		#01 .ui-zp/ctx-open STZ
+		#01 .ui-zp/dirty LDZ ORA .ui-zp/dirty STZ
+	&no-hold
+
+	.ui-zp/dirty LDZ #00 EQU ?&done-tick
+	( rows-only: bit 4 alone — a list cursor move repaints just the
+	  list widget, never the screen: app.md §6 dirty-row discipline.
+	  bit 2 set alongside (a focus move) must take the full path so the
+	  previously focused widget repaints unfocused )
+	.ui-zp/dirty LDZ #06 AND #04 NEQ ?&full-draw
+		ui/list-rows-redraw
+		!&clear-dirty
+	&full-draw
+	( a full draw repaints the paper over everything, so the widget pass
+  must always follow it — a chrome-only dirty (toast set or expired)
+  otherwise wipes the canvas and leaves it blank: app.md §6 discipline )
+	ui/draw-bg
+	( the slip card over the background, under its widgets )
+	;ui/slip-rec* LDA2 #0000 EQU2 ?&skip-frame
+	ui/slip-frame
+	&skip-frame
+	ui/draw-widgets
+	( fixed hairline separating content from the bottom bar/hint row —
+	  drawn after the widget pass so content tiles cannot erase it;
+	  separators are fixed lines, dotted lines are only for inputs )
+	#0000
+	.Screen/height DEI2 ui/rows-of NIP #01 SUB #00 SWP ui/row-px
+	#0001 SUB2
+	.Screen/width DEI2
+	#02 draw/hline
+	&clear-dirty
+	#00 .ui-zp/dirty STZ
+	&done-tick
+JMP2r
+
+@ui/draw-bg ( -> )
+	#0000 .Screen/x DEO2
+	#0000 .Screen/y DEO2
+	( clear the fg layer first: color-0 text renders here, and the )
+	( widget pass that follows must not erase it )
+	#c0 .Screen/pixel DEO
+	( paper: the whole canvas, grid derived from the read-back viewport )
+	( so the ROM lays out in whatever pane the host exposes )
+	#00 #00 .Screen/height DEI2 ui/rows-of NIP #01 ADD .Screen/width DEI2 ui/cols-of NIP #01 ADD #00 draw/fill-cell
+
+	( the top strip belongs to status.rom in the dual-vm host; a ROM that )
+	( owns its own full canvas renders a title bar only when a title is set )
+	( a compact split's detail pane draws an automatic back title instead )
+	ui/split-backtitle ?&no-top
+	.ui-zp/title* LDZ2 #0000 EQU2 ?&no-top
+	( title: ink text on paper — hig §2.5 forbids inverted title bars )
+	.ui-zp/title* LDZ2 #01 #00 .Screen/width DEI2 ui/cols-of NIP #02 SUB #01 draw/text-clip
+	&no-top
+	.ui-zp/ctx-open LDZ #00 NEQ ?&draw-ctx
+	.ui-zp/toast-ttl LDZ #00 NEQ ?&draw-toast
+		( hints text on the last grid row: row = rows-of(height) - 1;
+	  the row is parked on the return stack so the col byte can sit
+	  beneath it — the SUB2 inside rows-of must not swallow it )
+		.ui-zp/hints* LDZ2
+		.Screen/height DEI2 ui/rows-of NIP #01 SUB
+		STH
+		#01 STHr
+		.Screen/width DEI2 ui/cols-of NIP #02 SUB #01 draw/text-clip
+		JMP2r
+	&draw-toast
+		.ui-zp/toast* LDZ2 #01 .Screen/height DEI2 ui/rows-of NIP #01 SUB .Screen/width DEI2 ui/cols-of NIP #02 SUB #01 draw/text-clip
+		JMP2r
+	&draw-ctx
+		;ui-ctx-str #01 .Screen/height DEI2 ui/rows-of NIP #01 SUB .Screen/width DEI2 ui/cols-of NIP #02 SUB #01 draw/text-clip
+JMP2r
+
+@ui/draw-widgets ( -> )
+	( an open slip owns the viewport: its region is already set and
+	  form* points at the slip's table )
+	;ui/slip-rec* LDA2 #0000 NEQ2 ?&dw-modal
+	;ui/split-rec* LDA2 #0000 EQU2 ?&dw-one
+	;ui/is-wide LDA #00 EQU ?&dw-one
+	( wide split: master region, hairline divider, detail region —
+	  each walk gets its own pane region, hig.md section 3.4 )
+	ui/split-reg-master ui/draw-table
+	ui/split-divider
+	ui/split-reg-detail ui/draw-table
+	JMP2r
+	&dw-modal
+	.ui-zp/form* LDZ2 ui/draw-table
+	JMP2r
+	&dw-one
+	ui/reg-full
+	.ui-zp/form* LDZ2
+
+@ui/draw-table ( table* -> )
+	( the cursor lives in scratch: widget draws must never be able to
+	  eat the walk pointer, however badly their stack math goes )
+	;&dt STA2
+	#0000 ;&wi STA2
+	&loop-draw-widgets
+		;&dt LDA2 ;&wi LDA2 ADD2 DUP2 LDA #00 EQU ?&dt-end
+		ui/draw-one
+		;&wi LDA2 #000c ADD2 ;&wi STA2
+		!&loop-draw-widgets
+	&dt-end
+	POP2
+JMP2r
+&wi $2 &dt $2
+
+
+@ui/draw-one ( widget* -> )
+	STH2
+	( widget origin: the descriptor row times the band factor, so
+	  compact interactive rows land on every second grid row )
+	( widget origin: the descriptor row times the band factor; the
+	  scaled row stays on the stack for the skip check below, which
+	  widens it to pixels — exactly the contract the old DUP kept )
+	STH2kr #0001 ADD2 LDA .ui-zp/inter LDZ MUL DUP ;&vrow STA
+	#00 SWP .ui-zp/cell-h LDZ #00 SWP MUL2 .ui-zp/scroll-y LDZ2 SUB2
+	( widgets may start at row 0 when the ROM leaves the top strip to )
+	( status.rom; skip anything below the last content row: the y short
+	  is fully consumed by the compare, so the skip path falls straight
+	  through to POP2r )
+	.Screen/height DEI2 .ui-zp/cell-h LDZ #00 SWP SUB2
+	LTH2 ?&draw-one-in
+	!&skip
+	&draw-one-in
+	( fit the cell width to the visible columns: widgets never paint
+	  past the read-back viewport edge at coarse zooms, and hit ranges
+	  clamp to the same bound )
+	STH2kr #0003 ADD2 LDA ;&w-fit STA
+	.Screen/width DEI2 ui/cols-of NIP STH2kr #0002 ADD2 LDA SUB #01 SUB
+	DUP #80 AND ?&w-fit-zero
+	DUP ;&w-fit LDA LTH ?&w-fit-take
+	POP !&w-fit-done
+	&w-fit-zero POP #00 !&w-fit-done
+	&w-fit-take ;&w-fit STA
+	&w-fit-done
+
+	STH2kr .ui-zp/focus* LDZ2 EQU2 #01 EOR ;&fg STA ( focused=0 inverted, unfocused=1 ink )
+
+	( editable fields render ink-on-paper with a frame; others get an ink fill when focused )
+	STH2kr LDA DUP #02 EQU ?&field-ink
+	DUP #05 EQU ?&field-ink
+	POP
+	;&fg LDA #00 NEQ ?&dispatch
+	STH2kr LDA #06 EQU ?&dispatch      ( button draws its own inset fill )
+	STH2kr #0002 ADD2 LDA ;&vrow LDA .ui-zp/inter LDZ ;&w-fit LDA #01 draw/fill-cell
+	!&dispatch
+	&field-ink
+	POP
+	#01 ;&fg STA
+	&dispatch
+	STH2kr LDA
+	DUP #01 EQU ?&t-header
+	DUP #02 EQU ?&t-text
+	DUP #03 EQU ?&t-toggle
+	DUP #04 EQU ?&t-select
+	DUP #05 EQU ?&t-number
+	DUP #06 EQU ?&t-button
+	DUP #07 EQU ?&t-list
+	POP
+	&skip
+	POP2r
+JMP2r
+
+@ui/list-rows-redraw ( -- )
+	.ui-zp/focus* LDZ2 #0000 EQU2 ?&lrr-done
+	.ui-zp/focus* LDZ2 LDA #07 NEQ ?&lrr-done
+	.ui-zp/focus* LDZ2 ui/draw-one
+	&lrr-done
+JMP2r
+( --- Input Routing: Pointer & Keyboard --- )
+
+@ui/on-ptr ( -> )
+	.Mouse/scrolly DEI2 DUP2 #0000 EQU2 ?&no-wheel
+		.ui-zp/cell-h LDZ #00 SWP MUL2 .ui-zp/scroll-y LDZ2 ADD2 .ui-zp/scroll-y STZ2
+		#03 ui/mark-dirty
+	&no-wheel
+	POP2
+	.Mouse/state DEI #00 EQU ?&ptr-up
+
+	.ui-zp/ptr-down LDZ #00 NEQ ?&ptr-move
+		#01 .ui-zp/ptr-down STZ
+		#00 .ui-zp/ptr-hold STZ
+		#00 .ui-zp/ptr-drag STZ
+		.Mouse/x DEI2 .ui-zp/down-x* STZ2
+		.Mouse/y DEI2 DUP2 .ui-zp/down-y* STZ2 .ui-zp/last-y* STZ2
+		JMP2r
+
+	&ptr-move
+		.Mouse/y DEI2 .ui-zp/down-y* LDZ2 SUB2 abs16
+		#0006 LTH2 ?&check-drag
+			#01 .ui-zp/ptr-drag STZ
+		&check-drag
+		.ui-zp/ptr-drag LDZ #00 EQU ?&ptr-end
+			.ui-zp/last-y* LDZ2 .Mouse/y DEI2 SUB2
+			.ui-zp/scroll-y LDZ2 ADD2 .ui-zp/scroll-y STZ2
+			.Mouse/y DEI2 .ui-zp/last-y* STZ2
+			#03 .ui-zp/dirty LDZ ORA .ui-zp/dirty STZ
+		&ptr-end
+		JMP2r
+
+	&ptr-up
+		.ui-zp/ptr-down LDZ #00 EQU ?&up-done
+		#00 .ui-zp/ptr-down STZ
+		.ui-zp/ptr-drag LDZ #00 NEQ ?&up-done
+		.ui-zp/ctx-open LDZ #00 NEQ ?&ctx-tap
+		ui/hit-test
+		&up-done
+JMP2r
+
+&ctx-tap
+	.Mouse/x DEI2 .ui-zp/off-x LDZ2 SUB2 .ui-zp/cell-w LDZ #00 SWP ui/div16 NIP
+	DUP #0a LTH ?&act-copy
+	DUP #14 LTH ?&act-paste
+	DUP #1e LTH ?&act-clear
+	POP ui/cmd-plumb ,&ctx-close JMP
+	&act-copy POP ui/cmd-copy ,&ctx-close JMP
+	&act-paste POP ui/cmd-paste ,&ctx-close JMP
+	&act-clear POP ui/cmd-clear
+	&ctx-close
+	#00 .ui-zp/ctx-open STZ
+	#03 .ui-zp/dirty LDZ ORA .ui-zp/dirty STZ
+JMP2r
+
+@ui/hit-test ( -> )
+	ui/num-commit
+	( route to the active pane's region first: the split-hit-reg sets
+	  reg-x/reg-cols for the column math and returns the table to walk )
+	ui/split-hit-reg
+	.Mouse/x DEI2 ;ui/reg-x* LDA2 SUB2 .ui-zp/cell-w LDZ #00 SWP ui/div16 NIP ;&col STA
+	.Mouse/y DEI2 .ui-zp/off-y LDZ2 SUB2 .ui-zp/scroll-y LDZ2 ADD2
+	( form widgets count band rows; the list counts grid rows )
+	DUP2 .ui-zp/widget-h LDZ #00 SWP ui/div16 NIP ;&row STA
+	.ui-zp/cell-h LDZ #00 SWP ui/div16 NIP ;&grow STA
+
+	&loop-hit-test
+		LDAk #00 EQU ?&miss
+		DUP2 LDA #01 EQU ?&next-hit-test
+		DUP2 LDA #07 EQU ?&list-hit
+		DUP2 #0001 ADD2 LDA ;&row LDA NEQ ?&next-hit-test
+		DUP2 #0002 ADD2 LDA ;&col LDA GTH ?&next-hit-test
+		( fit the hit range to the visible columns, mirroring draw-one:
+		  skip widgets starting past the viewport, clamp the rest )
+		DUP2 #0002 ADD2 LDA ;&ht-col STA
+		;ui/reg-cols LDA ;&ht-col LDA LTH ?&next-hit-test
+		DUP2 #0003 ADD2 LDA ;&ht-wfit STA
+		;ui/reg-cols LDA ;&ht-col LDA SUB #01 SUB
+		DUP ;&ht-wfit LDA LTH ?&hit-take
+		POP !&hit-wok
+		&hit-take ;&ht-wfit STA
+		&hit-wok
+		;&ht-col LDA #00 SWP ;&ht-wfit LDA #00 SWP ADD2
+		;&col LDA #00 SWP GTH2 ?&hit-hit
+		( right-edge miss: GTH2 already consumed both col shorts, so the
+		  widget pointer flows straight to the next iteration — a POP2
+		  here would eat the pointer and underflow the loop's ADD2 )
+		!&next-hit-test
+		&hit-hit
+		DUP2 ui/focus
+		ui/activate-focused
+		POP2
+		JMP2r
+		&next-hit-test
+		#000c ADD2
+		!&loop-hit-test
+	&miss
+	POP2
+JMP2r
+&table $2
+&miss-bare
+JMP2r
+&col $1 &row $1 &ht-w $2 &ht-col $1 &ht-wfit $1 &ht-cd $1 &ht-rel $1 &grow $1
+
+	( list widgets span several rows: map the tap to an item index,
+	  select it, and activate when the already-selected row is tapped )
+	&list-hit
+		( the tap coordinates go to scratch: the walk's stack pointer must
+		  survive every miss path, or later descriptors are never tested )
+		DUP2 ;&ht-w STA2
+		;&col LDA ;&ht-w LDA2 #0002 ADD2 LDA SUB ;&ht-cd STA
+		( item row: grid rows under the tap minus the list's band origin )
+		;&grow LDA #00 SWP
+		;&ht-w LDA2 #0001 ADD2 LDA #00 SWP .ui-zp/inter LDZ MUL
+		SUB2 NIP ;&ht-rel STA
+		( inside the widget's fitted columns )
+		;&ht-cd LDA #80 AND ?&next-hit-test
+		;&ht-cd LDA ;&ht-w LDA2 #0003 ADD2 LDA GTH ?&next-hit-test
+		( inside the list's visible band )
+		;&ht-rel LDA #80 AND ?&next-hit-test
+		;&ht-rel LDA ;&tl-cap LDA GTH ?&next-hit-test
+		( the last two columns are the paging gutter: ignored )
+		;&ht-cd LDA ;&ht-w LDA2 #0003 ADD2 LDA #02 SUB GTH ?&next-hit-test
+		( the item path: focus the list so arrows step the selection )
+		;&ht-w LDA2 ui/focus
+		( idx = rel + window top )
+		;&ht-rel LDA #00 SWP ;&tl-top LDA #00 SWP ADD2
+		DUP2 ;&tl-count LDA #00 SWP LTH2 ?&ht-live
+		POP2 !&next-hit-test
+		&ht-live
+		( remember whether the tapped row was already selected )
+		;&tl-rec LDA2 INC2 LDA #00 SWP OVR2 EQU2 STH
+		( sel' = idx: NIP drops the index's zero high byte, leaving the
+		  low byte for the byte store through the val* pointer )
+		NIP ;&tl-rec LDA2 INC2 STA
+		STHr ?&ht-act
+		#04 ui/mark-dirty
+		JMP2r
+		&ht-act
+		;&ht-w LDA2 ui/focus
+		ui/activate-focused
+		&ht-done
+	POP2
+	JMP2r
+
+@ui/num-commit ( -> )
+	( commits an in-progress number entry, clamped to its limits )
+	;&num-ent-n LDA #00 EQU ?&nc-done
+	;&num-ent-w LDA2 #0006 ADD2 LDA2 ;&p-step STA2
+	;&num-ent-w LDA2 #0004 ADD2 LDA2
+	;&num-ent-v LDA2 ;&p-step LDA2 ui/clamp-lim
+	SWP2 STA2
+	#00 ;&num-ent-n STA
+	#02 ui/mark-dirty
+	&nc-done
+JMP2r
+
+@ui/on-key ( -> )
+	( Alt+T font zoom fallback — Tier-A hosts intercept this chord and
+	  call ui/set-scale themselves (HIG §5.2); this keeps multi-atlas
+	  ROMs zooming under hosts that pass the chord through )
+	.Controller/button DEI #02 AND ?&alt-key
+	( commit a pending number entry unless a digit continues it )
+	.Controller/key DEI DUP #30 LTH ?&nc-do
+	DUP #3a GTH ?&nc-do
+	( digit: the compared copy has served — drop it; on a number field
+	  the digit continues the entry, otherwise commit the pending one )
+	POP
+	.ui-zp/focus* LDZ2 LDA #05 EQU ?&nc-skip
+	ui/num-commit
+	!&nc-skip
+	&nc-do
+	( non-digit: the compared copy is still on the stack — drop it )
+	POP
+	ui/num-commit
+	&nc-skip
+	.Controller/key DEI DUP #00 EQU ?&nav-btn
+	DUP #09 EQU ?&tab
+	DUP #13 EQU ?&ctrl-s
+	DUP #03 EQU ?&ctrl-c
+	DUP #16 EQU ?&ctrl-v
+	DUP #10 EQU ?&ctrl-p
+	DUP #0d EQU ?&enter
+	DUP #1b EQU ?&esc
+	ui/widget-key
+	JMP2r
+
+	&esc POP ui/slip-esc ?&esc-done
+	ui/split-esc
+	&esc-done JMP2r
+
+	&tab POP ui/focus-next JMP2r
+	&ctrl-s POP ;on-save JSR2 JMP2r
+	&ctrl-c POP ui/cmd-copy JMP2r
+	&ctrl-v POP ui/cmd-paste JMP2r
+	&ctrl-p POP ui/cmd-plumb JMP2r
+	&enter POP ui/activate-focused JMP2r
+
+	&nav-btn
+	POP
+	.Controller/button DEI
+	DUP #10 AND #00 NEQ ?&up
+	DUP #20 AND #00 NEQ ?&down
+	DUP #40 AND #00 NEQ ?&left
+	DUP #80 AND #00 NEQ ?&right
+	POP
+	JMP2r
+	&alt-key
+	.Controller/key DEI DUP #74 EQU ?&zoom-key
+	POP POP JMP2r
+	&zoom-key POP ui/scale-cycle JMP2r
+	&up POP ui/focus-prev JMP2r
+	&down POP ui/focus-next JMP2r
+	&left POP #ff ui/step-focused JMP2r
+	&right POP #01 ui/step-focused JMP2r
+
+@ui/focus-first-in ( table* -> )
+	( focus the first focusable — non-header — widget of a table )
+	&ffi-loop
+		LDAk #00 EQU ?&ffi-done
+		LDAk #01 NEQ ?&ffi-found
+		#000c ADD2 !&ffi-loop
+	&ffi-found
+	ui/focus
+JMP2r
+	&ffi-done
+	POP2
+JMP2r
+
+@ui/focus-first ( -> )
+	.ui-zp/form* LDZ2 ui/focus-first-in
+JMP2r
+
+@ui/focus-next ( -> )
+	( table chain: a wide split walks master then detail, then wraps;
+	  a single form walks itself — ui/focus-tables returns t1 = 0000.
+	  Table extents (terminator addresses) drive the hop decisions,
+	  since the two tables may sit in any memory order )
+	ui/focus-tables ;&fn-t1 STA2 ;&fn-t0 STA2
+	;&fn-t0 LDA2 ui/table-end ;&fn-e0 STA2
+	#0000 ;&fn-t1 LDA2 EQU2 ?&fn-noe1
+	;&fn-t1 LDA2 ui/table-end ;&fn-e1 STA2
+	!&fn-go
+	&fn-noe1
+	#0000 ;&fn-e1 STA2
+	&fn-go
+	.ui-zp/focus* LDZ2 #0000 EQU2 ?&fn-start
+	.ui-zp/focus* LDZ2 ;&fn-p STA2
+	!&fn-step
+	&fn-start
+	;&fn-t0 LDA2 ;&fn-p STA2
+	&fn-step
+	;&fn-p LDA2 #000c ADD2 ;&fn-p STA2
+	;&fn-p LDA2 LDA #00 NEQ ?&fn-check
+	( crossed a terminator: hop into t1 when p was t0's end )
+	;&fn-p LDA2 ;&fn-e0 LDA2 EQU2 STH
+	#0000 ;&fn-t1 LDA2 NEQ2 STHr AND ?&fn-hop
+	;&fn-t0 LDA2 ;&fn-p STA2
+	!&fn-check
+	&fn-hop
+	;&fn-t1 LDA2 ;&fn-p STA2
+	&fn-check
+	;&fn-p LDA2 LDA #01 NEQ ?&found-focus-next
+	!&fn-step
+	&found-focus-next
+	;&fn-p LDA2 ui/focus
+JMP2r
+&fn-t0 $2 &fn-t1 $2 &fn-e0 $2 &fn-e1 $2 &fn-p $2
+
+@ui/focus-prev ( -> )
+	ui/focus-tables ;&fp-t1 STA2 ;&fp-t0 STA2
+	.ui-zp/focus* LDZ2 #0000 EQU2 ?&fp-done
+	.ui-zp/focus* LDZ2 ;&fp-p STA2
+	&fp-step
+	;&fp-p LDA2 ;&fp-t0 LDA2 EQU2 ?&fp-done
+	( at the head of the detail table: hop back to t0's last entry )
+	#0000 ;&fp-t1 LDA2 NEQ2 #00 EQU ?&fp-dec
+	;&fp-p LDA2 ;&fp-t1 LDA2 EQU2 ?&fp-hopback
+	&fp-dec
+	;&fp-p LDA2 #000c SUB2 ;&fp-p STA2
+	;&fp-p LDA2 LDA #01 NEQ ?&found-focus-prev
+	!&fp-step
+	&fp-hopback
+	( t0's last entry: its terminator address minus one descriptor )
+	;&fp-t0 LDA2 ui/table-end #000c SUB2 ;&fp-p STA2
+	&fp-test
+	;&fp-p LDA2 LDA #01 NEQ ?&found-focus-prev
+	!&fp-step
+	&found-focus-prev
+	;&fp-p LDA2 ui/focus
+JMP2r
+	&fp-done
+JMP2r
+&fp-t0 $2 &fp-t1 $2 &fp-p $2
+
+@ui/table-end ( table* -- end* )
+	( address of the table's 00 terminator, scanning 12-byte entries )
+	&te-loop
+		LDAk #00 EQU ?&te-done
+		#000c ADD2 !&te-loop
+	&te-done
+JMP2r
+
+@ui/activate-focused ( -> )
+	.ui-zp/focus* LDZ2 DUP2 #0000 EQU2 ?&done-activate-focused
+	LDAk
+	DUP #03 EQU ?&toggle
+	DUP #04 EQU ?&cycle
+	DUP #06 EQU ?&button
+	DUP #07 EQU ?&list-step
+	POP POP2 JMP2r
+
+	&toggle
+		POP #0004 ADD2 LDA2 DUP2 LDA #01 EOR ROT ROT STA
+		#02 ui/mark-dirty JMP2r
+	&cycle
+		POP #01 ui/step-focused POP2 JMP2r
+	&button
+		POP #0006 ADD2 LDA2 JSR2 JMP2r
+	&list-step
+		( activate: call the list's on* callback when set, else cycle —
+		  the callback pointer comes from the focused widget, not the
+		  return stack )
+		POP
+		.ui-zp/focus* LDZ2 #0006 ADD2 LDA2 DUP2 #0000 EQU2 ?&list-cycle
+		JSR2
+		POP2
+		JMP2r
+		&list-cycle
+		POP2
+		#01 ui/step-focused
+		POP2
+		JMP2r
+	&done-activate-focused
+	POP2
+JMP2r
+
+@ui/step-focused ( delta -> )
+	;&step-delta STA
+	.ui-zp/focus* LDZ2 #0000 EQU2 ?&done-step-focused
+	.ui-zp/focus* LDZ2
+	LDAk DUP #04 EQU ?&step-enum
+	DUP #05 EQU ?&step-num
+	DUP #07 EQU ?&step-list
+	POP POP2 JMP2r
+
+	&step-enum                   ( focus*, type )
+		POP
+		DUP2 #0006 ADD2 LDA2 LDA ;&n-step STA      ( count = opts[0] )
+		#0004 ADD2 LDA2 ;&p-step STA2              ( p-step = val* )
+		;&p-step LDA2 LDA ;&step-delta LDA ADD ;&v-step STA   ( v = val + delta )
+		;&v-step LDA #80 LTH ?&se-pos              ( low clamp )
+		#00 ;&v-step STA
+		&se-pos
+		;&v-step LDA ;&n-step LDA #01 SUB LTH ?&se-ok   ( v < count-1 ? )
+		;&n-step LDA #01 SUB ;&v-step STA
+		&se-ok
+		;&v-step LDA ;&p-step LDA2 STA
+		#02 ui/mark-dirty
+		JMP2r
+
+	&step-list                   ( focus*, type )
+		POP
+		#0004 ADD2 LDA2 ;&p-step STA2              ( p-step = list record )
+		;&p-step LDA2 INC2 LDA ;&step-delta LDA ADD ;&v-step STA   ( sel' = sel + delta )
+		;&v-step LDA #80 LTH ?&sl-pos              ( low clamp )
+		#00 ;&v-step STA
+		&sl-pos
+		;&v-step LDA ;&p-step LDA2 LDA #01 SUB LTH ?&sl-ok   ( sel' < count-1 ? )
+		;&p-step LDA2 LDA #01 SUB ;&v-step STA
+		&sl-ok
+		;&p-step LDA2 INC2 LDA ;&tl-prev STA       ( prev = old sel )
+		;&v-step LDA ;&p-step LDA2 INC2 STA        ( store at list+1 )
+		#04 ui/mark-dirty
+		JMP2r
+
+	&step-num                    ( focus*, type )
+		POP
+		DUP2 #0006 ADD2 LDA2 ;&p-step STA2         ( p-step = lim* )
+		#0004 ADD2 LDA2                            ( val* )
+		DUP2 LDA2                                  ( val*, v )
+		;&step-delta LDA #00 SWP #0080 EOR2 #0080 SUB2 ADD2   ( v += sign-extended delta )
+		;&p-step LDA2 ui/clamp-lim                 ( clamp to [min,max] )
+		SWP2 STA2
+		#02 ui/mark-dirty
+		JMP2r
+
+@ui/clamp-lim ( v* lim* -- v*' )
+	( clamps v to lim's [min,max]; GTH2/LTH2 are unsigned, so test the sign
+	  bit for negatives. Uses &p-step for the lim pointer. )
+	;&p-step STA2
+	DUP2 #8000 LTH2 ?&cl-pos
+	POP2 ;&p-step LDA2 LDA2 JMP2r               ( negative -> min )
+	&cl-pos
+	DUP2 ;&p-step LDA2 #0002 ADD2 LDA2 GTH2 ?&cl-max
+	JMP2r                                        ( within range )
+	&cl-max
+	POP2 ;&p-step LDA2 #0002 ADD2 LDA2 JMP2r    ( -> max )
+
+	&step-delta $1 &v-step $1 &n-step $1 &p-step $2
+	&done-step-focused
+	POP2
+JMP2r
+
+@ui/widget-key ( key -> )
+	.ui-zp/focus* LDZ2 LDA
+	DUP #02 EQU ?&text
+	DUP #05 EQU ?&num
+	POP !&ignore
+
+	&text
+		POP
+		.ui-zp/focus* LDZ2 #0004 ADD2 LDA2 STH2
+		DUP #08 EQU ?&bksp
+		DUP #7f EQU ?&bksp
+		DUP #20 LTH ?&ignore-pop
+
+		STH2kr #0001 ADD2 LDA STH2kr LDA EQU ?&ignore-pop
+		STH2kr #0001 ADD2 LDA #00 SWP #0003 ADD2 STH2kr ADD2 STA
+		STH2kr #0001 ADD2 LDA INC STH2kr #0001 ADD2 STA
+		#00 STH2kr #0001 ADD2 LDA #00 SWP #0003 ADD2 STH2kr ADD2 STA
+		POP2r #02 ui/mark-dirty JMP2r
+
+	&num
+		POP
+		( digits accumulate in a scratch entry; committed by ui/num-commit )
+		DUP #30 LTH ?&num-other
+		DUP #3a GTH ?&num-other
+		;&num-ent-n LDA #04 EQU ?&num-done         ( cap 4 digits )
+		#30 SUB #00 SWP                            ( d* )
+		;&num-ent-n LDA #00 NEQ ?&num-acc
+		;&num-ent-v STA2                           ( fresh: scratch = d )
+		!&num-bump
+		&num-acc
+		;&num-ent-v LDA2 #000a MUL2 ADD2 ;&num-ent-v STA2   ( scratch = scratch*10 + d )
+		&num-bump
+		.ui-zp/focus* LDZ2 ;&num-ent-w STA2
+		;&num-ent-n LDA INC ;&num-ent-n STA
+		#02 ui/mark-dirty
+		JMP2r
+		&num-other
+		DUP #08 EQU ?&num-bksp
+		DUP #7f EQU ?&num-bksp
+		POP ui/num-commit JMP2r                    ( any other key: commit, ignore )
+		&num-bksp
+		POP
+		;&num-ent-n LDA #00 EQU ?&num-bksp-val
+		;&num-ent-v LDA2 #000a DIV2 ;&num-ent-v STA2
+		;&num-ent-n LDA #01 SUB ;&num-ent-n STA
+		#02 ui/mark-dirty
+		JMP2r
+		&num-bksp-val
+		.ui-zp/focus* LDZ2 #0004 ADD2 LDA2
+		DUP2 LDA2 #000a DIV2 SWP2 STA2
+		#02 ui/mark-dirty
+		JMP2r
+		&num-done
+		POP JMP2r
+
+	&bksp
+		POP
+		STH2kr #0001 ADD2 LDA DUP #00 EQU ?&bksp-done
+		#01 SUB DUP STH2kr #0001 ADD2 STA
+		#00 SWP #0003 ADD2 STH2kr ADD2 #00 ROT ROT STA
+		#02 ui/mark-dirty
+		&bksp-done
+		POP2r JMP2r
+	&ignore-pop
+		POP2r
+	&ignore
+		POP
+JMP2r
+
+( --- Clipboard & Context Commands --- )
+
+@ui/cmd-copy ( -> )
+	.ui-zp/focus* LDZ2 LDA #02 NEQ ?&done-cmd-copy
+	.ui-zp/focus* LDZ2 #0004 ADD2 LDA2 #0003 ADD2
+	;clip-path ui/plumb
+	;msg-copied ui/toast
+	&done-cmd-copy
+JMP2r
+
+@ui/cmd-paste ( -> )
+	.ui-zp/focus* LDZ2 LDA #02 NEQ ?&done-cmd-paste
+	;clip-path .File/name DEO2
+	.ui-zp/focus* LDZ2 #0004 ADD2 LDA2 STH2
+	STH2kr LDA #00 SWP .File/length DEO2
+	STH2kr #0003 ADD2 .File/read DEO2
+	.File/success DEI2 NIP STH2kr #0001 ADD2 STA
+	POP2r
+	#02 ui/mark-dirty
+	&done-cmd-paste
+JMP2r
+
+@ui/cmd-clear ( -> )
+	.ui-zp/focus* LDZ2 LDA #02 NEQ ?&done-cmd-clear
+	.ui-zp/focus* LDZ2 #0004 ADD2 LDA2
+	#00 OVR2 #0001 ADD2 STA
+	#00 ROT ROT #0003 ADD2 STA
+	#02 ui/mark-dirty
+	&done-cmd-clear
+JMP2r
+
+@ui/cmd-plumb ( -> )
+	.ui-zp/focus* LDZ2 LDA #02 NEQ ?&done-cmd-plumb
+	.ui-zp/focus* LDZ2 #0004 ADD2 LDA2 #0003 ADD2
+	;plumb-path-ui ui/plumb
+	;msg-plumbed ui/toast
+	&done-cmd-plumb
+JMP2r
+
+( --- Key-Value Serialization [kv-save / kv-load] --- )
+
+@ui/kv-save ( path* form* -> )
+	STH2
+	.File/name DEO2
+	;kv-buf ,&ptr STR2
+
+	&loop-kv-save
+		STH2kr LDA #00 EQU ?&flush
+		STH2kr #0008 ADD2 LDA2
+		DUP2 #0000 EQU2 ?&next-kv-save
+		DUP2 ;&emit-str JSR2
+		;kv-sep ;&emit-str JSR2
+		STH2kr ;&emit-val JSR2
+		;kv-nl ;&emit-str JSR2
+		&next-kv-save
+		POP2
+		STH2r #000c ADD2 STH2
+		,&loop-kv-save JMP
+
+	&flush
+	( reached with an empty wst: the loop-head JCN popped its own flag,
+  and form* waits on the return stack — so only the RST pop here )
+	POP2r
+	,&ptr LDR2 ;kv-buf SUB2 .File/length DEO2
+	;kv-buf .File/write DEO2
+JMP2r
+
+&ptr $2
+
+&emit-str ( str* -> )
+	&sloop
+		LDAk DUP #00 EQU ?&send
+		,&ptr LDR2 STA
+		,&ptr LDR2 INC2 ,&ptr STR2
+		INC2 ,&sloop JMP
+	&send
+	POP2 POP
+JMP2r
+
+&emit-val ( widget* -> )
+	STH2
+	STH2kr LDA
+	DUP #02 EQU ?&v-text
+	DUP #03 EQU ?&v-bool
+	DUP #04 EQU ?&v-enum
+	DUP #05 EQU ?&v-num
+	POP POP2r JMP2r
+	&v-text POP STH2kr #0004 ADD2 LDA2 #0003 ADD2 ;&emit-str JSR2 POP2r JMP2r
+	&v-bool POP STH2kr #0004 ADD2 LDA2 LDA #30 ADD ,&ptr LDR2 STA ,&ptr LDR2 INC2 ,&ptr STR2 POP2r JMP2r
+	&v-enum POP STH2kr #0006 ADD2 LDA2 #0001 ADD2 STH2kr #0004 ADD2 LDA2 LDA str/nth ;&emit-str JSR2 POP2r JMP2r
+	&v-num POP STH2kr #0004 ADD2 LDA2 LDA2 num/fmt-dec ;&emit-str JSR2 POP2r JMP2r
+
+@ui/kv-load ( path* form* -> )
+	STH2
+	.File/name DEO2
+	#0400 .File/length DEO2
+	;kv-buf .File/read DEO2
+	.File/success DEI2 DUP2 #0000 EQU2 ?&abort
+	;kv-buf ADD2 #00 ROT ROT STA
+	;kv-buf STH2r kv/parse
+	JMP2r
+	&abort
+	POP2 POP2r
+JMP2r
+
+@kv/parse ( buf* form* -> )
+	,&form STR2
+	&line
+		LDAk #00 EQU ?&done
+		( Scan for ':' separator )
+		DUP2 ,&kstart STR2
+		&find-colon
+			LDAk DUP #00 EQU ?&done-pop
+			DUP #0a EQU ?&next-line
+			#3a EQU ?&got-colon
+			INC2 ,&find-colon JMP
+		&got-colon
+		#00 OVR2 STA ( null-terminate key )
+		INC2
+		&skip-sp
+			LDAk #20 NEQ ?&vstart-ok
+			INC2 ,&skip-sp JMP
+		&vstart-ok
+		DUP2 ,&vstart STR2
+		&find-nl
+			LDAk DUP #00 EQU ?&apply
+			#0a EQU ?&term-val
+			INC2 ,&find-nl JMP
+		&term-val
+		#00 OVR2 STA
+		INC2
+		&apply
+		STH2
+		,&kstart LDR2 ,&vstart LDR2 ,&form LDR2 kv/apply-field
+		STH2r
+		,&line JMP
+		&next-line
+		POP INC2 ,&line JMP
+	&done-pop
+	POP
+	&done
+	POP2
+JMP2r
+&form $2 &kstart $2 &vstart $2
+
+@kv/apply-field ( key* val* form* -> )
+	&loop
+		LDAk #00 EQU ?&miss
+		DUP2 #0008 ADD2 LDA2 DUP2 #0000 EQU2 ?&next
+		,&key-req LDR2 str/eq-p #00 EQU ?&next
+		( Matched widget* on top of stack )
+		,&val-req LDR2 ROT2 kv/set-widget
+		JMP2r
+		&next
+		POP2 #000c ADD2 ,&loop JMP
+	&miss
+	POP2
+JMP2r
+&key-req $2 &val-req $2
+
+@kv/set-widget ( val* widget* -> )
+	STH2
+	STH2kr LDA
+	DUP #02 EQU ?&s-text
+	DUP #03 EQU ?&s-bool
+	DUP #05 EQU ?&s-num
+	POP POP2 POP2r JMP2r
+	&s-text
+		POP STH2kr #0004 ADD2 LDA2 STH2
+		#00
+		&cp
+			DUP STH2kr LDA EQU ?&cp-end
+			ROT2 LDAk DUP #00 EQU ?&cp-z
+			ROT ROT STH2kr #0003 ADD2 #00 ROT ADD2 STA
+			INC2 ROT INC ,&cp JMP
+		&cp-z POP ROT
+		&cp-end
+		DUP STH2kr #0001 ADD2 STA
+		#00 SWP #0003 ADD2 STH2r ADD2 STA
+		POP2 POP2r JMP2r
+	&s-bool
+		POP LDA #30 SUB #00 NEQ STH2r #0004 ADD2 LDA2 STA POP2r JMP2r
+	&s-num
+		POP num/parse-dec STH2r #0004 ADD2 LDA2 STA2 POP2r JMP2r
+@ui-ctx-str "[Copy] 20 20 20 20 "[Paste] 20 20 20 "[Clear] 20 20 20 "[Plumb] 00
+@clip-path ".snarf 00
+@plumb-path-ui "sys/plumb 00
+@msg-copied "Copied 20 "to 20 ".snarf 00
+@msg-plumbed "Sent 20 "to 20 "sys/plumb 00
+@kv-sep ": 20 00
+@kv-nl 0a 00
+
+@kv-buf $400
+( --- Three-step font zoom — docs/hig.md §4.2, §4.3 --- )
+
+@ui/set-scale ( scale -- )
+	( clamp: out-of-range values fall back to standard )
+	#03 AND DUP #02 GTH ?&ss-def
+	&ss-go DUP .ui-zp/font-scale STZ
+	( dispatch on the step; code refs resolve late, unlike = data )
+	DUP #00 EQU ?&ss-0
+	DUP #01 EQU ?&ss-1
+	&ss-2 POP
+		;font-atlas-16 ;ui/prop-font STA2
+		;font-atlas-mono-16 ;ui/mono-font STA2
+		#0030 ;ui/stride STA2
+		#10 .ui-zp/cell-w STZ
+		#18 .ui-zp/cell-h STZ
+		#18 .ui-zp/widget-h STZ
+		#01 .ui-zp/inter STZ
+	!&ss-done
+	&ss-0 POP
+		;font-atlas-8 ;ui/prop-font STA2
+		;font-atlas-mono-8 ;ui/mono-font STA2
+		#0008 ;ui/stride STA2
+		#08 .ui-zp/cell-w STZ
+		( the compact step is the hig 40x30 dense grid: 8px rows for
+		  everything — the keyboard-first tier, no touch minimum )
+		#08 .ui-zp/cell-h STZ
+		#08 .ui-zp/widget-h STZ
+		#01 .ui-zp/inter STZ
+	!&ss-done
+	&ss-1 POP
+		;font-atlas ;ui/prop-font STA2
+		;font-atlas-mono ;ui/mono-font STA2
+		#0010 ;ui/stride STA2
+		#08 .ui-zp/cell-w STZ
+		#10 .ui-zp/cell-h STZ
+		#10 .ui-zp/widget-h STZ
+		#01 .ui-zp/inter STZ
+	&ss-done
+	ui/calc-viewport
+	#03 .ui-zp/dirty LDZ ORA .ui-zp/dirty STZ
+JMP2r
+	&ss-def POP #01 !&ss-go
+
+@ui/scale-cycle ( -> )
+	( Alt+T fallback: host-intercepted per HIG §5.2 — multi-atlas ROMs
+	  still zoom when a host passes the chord through )
+	.ui-zp/font-scale LDZ INC DUP #03 EQU ?&sc-wrap
+	ui/set-scale JMP2r
+	&sc-wrap POP #00 ui/set-scale JMP2r
+
+@ui/div16 ( a* b* -- q* )
+	( floor division by repeated subtraction; b is a cell metric ≤ 24,
+	  a a screen dimension ≤ 2048, so ≤ 256 iterations )
+	;ui/dv-b STA2
+	;ui/dv-a STA2
+	#0000 ;ui/dv-q STA2
+	;ui/dv-b LDA2 #0000 EQU2 ?&dv-done
+	&dv-loop
+		;ui/dv-a LDA2 ;ui/dv-b LDA2 LTH2 ?&dv-done
+		;ui/dv-a LDA2 ;ui/dv-b LDA2 SUB2 ;ui/dv-a STA2
+		;ui/dv-q LDA2 INC2 ;ui/dv-q STA2
+		!&dv-loop
+	&dv-done
+	;ui/dv-q LDA2
+JMP2r
+
+@ui/col-px ( col* -- x* )
+	.ui-zp/cell-w LDZ #00 SWP MUL2 ;ui/reg-x* LDA2 ADD2
+JMP2r
+
+@ui/row-px ( row* -- y* )
+	.ui-zp/cell-h LDZ #00 SWP MUL2 .ui-zp/off-y LDZ2 ADD2
+JMP2r
+
+@ui/cols-of ( px* -- n* )
+	.ui-zp/cell-w LDZ #00 SWP ui/div16
+JMP2r
+
+@ui/rows-of ( px* -- n* )
+	.ui-zp/cell-h LDZ #00 SWP ui/div16
+JMP2r
+@ui/state
+	&prop-font $2 &mono-font $2 &stride $2
+	&dv-a $2 &dv-b $2 &dv-q $2
+	&vp-w $2 &vp-h $2
+	&split-rec* $2 &reg-x* $2 &reg-cols $1 &is-wide $1
+	&fg $1 &vrow $1 &w-fit $1
+	&num-ent-w $2 &num-ent-v $2 &num-ent-n $1
+	&tl-rec $2 &tl-count $1 &tl-sel $1 &tl-items $2 &tl-flags $2
+	&tl-top $1 &tl-wrow $1 &tl-wcol $1 &tl-i $1 &tl-yr $1
+	&tl-cap $1 &tl-tw $1 &tl-nxt $1 &tl-prev $1
+	&tl-rc $1 &tl-th $1 &tl-off $1
+	&slip-rec* $2 &slip-form* $2 &slip-focus* $2
+	&slip-scroll* $2 &slip-off-x* $2 &slip-off-y* $2
+

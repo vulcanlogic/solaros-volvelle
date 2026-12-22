@@ -1,0 +1,226 @@
+( SPDX-License-Identifier: EUPL-1.2 )
+( Split container invariant test for lib/ui: the HIG Large tier flag,
+  compact pane swapping with Esc, wide-mode unified focus chain,
+  pane-routed hit-testing, and the master list's sibling-band clamp.
+  Run via the pi-uxn harness: uxn_test lib/ui-split.test.tal )
+
+|00 @System &vector $2 &wst $1 &rst $1 &pad $4 &r $2 &g $2 &b $2 &debug $1 &state $1
+|20 @Screen &vector $2 &width $2 &height $2 &auto $1 &pad $1 &x $2 &y $2 &addr $2 &pixel $1 &sprite $1
+|90 @Mouse &vector $2 &x $2 &y $2 &state $1 &pad $3 &scrollx $2 &scrolly $2
+|80 @Controller &vector $2 &button $1 &key $1
+|a0 @File &vector $2 &success $2 &stat $2 &delete $1 &append $1 &name $2 &length $2 &read $2 &write $2
+|d0 @AgentTest &plan $2 &assert $1 &mark $1 &check $1 &msg $2 &snap $2 &len $2 &done $1
+
+|0050 @ui-zp
+	&form* $2
+	&focus* $2
+	&title* $2
+	&hints* $2
+	&toast* $2
+	&toast-ttl $1
+	&dirty $1
+	&scroll-y $2
+	&off-x $2
+	&off-y $2
+	&ptr-down $1
+	&ptr-hold $1
+	&ptr-drag $1
+	&down-x* $2
+	&down-y* $2
+	&last-y* $2
+	&ctx-open $1
+	&font-scale $1
+	&cell-w $1
+	&cell-h $1
+	&widget-h $1
+	&inter $1
+
+|0100
+	;tap-init JSR2
+	#0016 ;tap-plan JSR2
+
+	;form-master ;title ;hints ui/init
+	#01 ui/set-scale
+	#0140 .Screen/width DEO2
+	#00f0 .Screen/height DEO2
+	#01 ui/set-scale
+
+	( compact tier: below the HIG Large tier )
+	;ui/is-wide LDA #00 SWP #0000 ;s-compact tap-is
+	;tap-mark JSR2
+	;main-split ui/split
+	;main-split #0005 ADD2 LDA #00 SWP #0000 ;s-pane0 tap-is
+	;form-master .ui-zp/form* LDZ2 ;s-form-master tap-is
+	( focus landed on the master pane's first focusable widget )
+	;tap-mark JSR2
+	.ui-zp/focus* LDZ2 #0000 NEQ2 ;s-mfocus tap-ok
+	#00 ;tap-check JSR2
+	( a full tick repaints the master pane cleanly )
+	;tap-mark JSR2
+	#03 ui/mark-dirty ui/tick
+	.ui-zp/dirty LDZ #00 EQU ;s-clean tap-ok
+	#00 ;tap-check JSR2
+
+	( page rail: a list longer than its visible cap reserves the last
+	  column for the rail and draws a thumb inside the track )
+	#0a ;val-mlist STA
+	#03 ui/mark-dirty ui/tick
+	( compare against the list's own descriptor, not the walk's final
+	  w-fit — the sibling header redraws after the list )
+	;m-list #0003 ADD2 LDA #01 SUB #00 SWP ;ui/tl-tw LDA #00 SWP ;s-rail-tw tap-is
+	;m-list #0002 ADD2 LDA ;m-list #0003 ADD2 LDA ADD #01 SUB #00 SWP ;ui/tl-rc LDA #00 SWP ;s-rail-col tap-is
+	;ui/tl-th LDA #00 GTH ;s-rail-thumb tap-ok
+	;ui/tl-off LDA ;ui/tl-th LDA ADD ;ui/tl-cap LDA GTH #00 EQU ;s-rail-clamp tap-ok
+	( restore the fixture count and redraw )
+	#04 ;val-mlist STA
+	#03 ui/mark-dirty ui/tick
+
+	( compact open: the detail pane owns the viewport )
+	;tap-mark JSR2
+	ui/split-open
+	;main-split #0005 ADD2 LDA #00 SWP #0001 ;s-pane1 tap-is
+	;form-detail .ui-zp/form* LDZ2 ;s-form-detail tap-is
+	.ui-zp/focus* LDZ2 #0000 NEQ2 ;s-dfocus tap-ok
+	#00 ;tap-check JSR2
+	;tap-mark JSR2
+	#03 ui/mark-dirty ui/tick
+	.ui-zp/dirty LDZ #00 EQU ;s-clean2 tap-ok
+	#00 ;tap-check JSR2
+
+	( Esc returns to the master pane )
+	#1b .Controller/key DEO ui/on-key
+	;main-split #0005 ADD2 LDA #00 SWP #0000 ;s-esc-pane tap-is
+	;form-master .ui-zp/form* LDZ2 ;s-esc-form tap-is
+
+	( wide tier: 1016x749 meets the HIG Large tier; the resize watch
+	  inside the next tick re-derives the tier and reflows )
+	#03f8 .Screen/width DEO2
+	#02ed .Screen/height DEO2
+	#03 ui/mark-dirty ui/tick
+	;ui/is-wide LDA #00 SWP #0001 ;s-wide tap-is
+	( reflow parked form* on master and focused its first widget )
+	;form-master .ui-zp/form* LDZ2 ;s-wide-form tap-is
+	.ui-zp/focus* LDZ2 #0000 NEQ2 ;s-wide-focus tap-ok
+
+	( wide open: focus crosses into the detail pane, form* stays )
+	ui/split-open
+	ui/in-detail ;s-wide-open tap-ok
+	;form-master .ui-zp/form* LDZ2 ;s-wide-form2 tap-is
+	( wide Esc: focus returns to the master pane )
+	#1b .Controller/key DEO ui/on-key
+	ui/in-detail #00 EQU ;s-wide-esc tap-ok
+
+	( the unified focus ring: Tab from the master's last focusable
+	  widget crosses into the detail table )
+	;form-master ui/table-end #000c SUB2 .ui-zp/focus* STZ2
+	;tap-mark JSR2
+	#00 ;&hops STA
+	&chain
+		ui/focus-next
+		ui/in-detail ?&chain-done
+		;&hops LDA INC DUP ;&hops STA
+		#08 LTH ?&chain
+		#00 !&chain-end
+	&chain-done
+	#01
+	&chain-end
+	;s-chain tap-ok
+	#00 ;tap-check JSR2
+
+	( pane-routed hit-testing: a tap in the master region selects the
+	  list's second row; a tap in the detail region focuses its field )
+	ui/split-open
+	( master tap: list row 1, col 2 — x = 2*8+4, y = 2*16+8 )
+	#0014 .Mouse/x DEO2
+	#0028 .Mouse/y DEO2
+	ui/hit-test
+	;val-mlist INC2 LDA #00 SWP #0001 ;s-tap-sel tap-is
+	( detail tap: the detail textfield, detail col 2 at region origin S=20 )
+	#00b4 .Mouse/x DEO2
+	#0028 .Mouse/y DEO2
+	ui/hit-test
+	;d-text .ui-zp/focus* LDZ2 ;s-tap-focus tap-is
+
+	( the master list's sibling-band clamp holds inside its region )
+	;ui/tl-cap LDA #00 GTH STH
+	;ui/tl-nxt LDA ;ui/tl-wrow LDA SUB #01 SUB
+	;ui/tl-cap LDA GTH #00 EQU STHr AND ;s-clamp tap-ok
+
+	( a full wide tick with both panes draws cleanly )
+	;tap-mark JSR2
+	#03 ui/mark-dirty ui/tick
+	.ui-zp/dirty LDZ #00 EQU ;s-clean3 tap-ok
+	#00 ;tap-check JSR2
+
+	;tap-done JSR2
+BRK
+&hops $1
+
+@on-back ( -> ) ui/split-back JMP2r
+
+( --- master pane: header, list with a following sibling header --- )
+@form-master
+	01 01 00 14 =hdr-master 0000 0000 0000
+	@m-list 07 02 01 12 =val-mlist 0000 0000 0000
+	01 08 00 14 =hdr-master 0000 0000 0000
+	00
+
+( --- detail pane: header, text field, back button --- )
+@form-detail
+	01 01 00 0c =hdr-detail 0000 0000 0000
+	@d-text 02 02 01 0a =buf-dtext 0000 0000 0000
+	06 03 01 0a =btn-done =on-back 0000 0000
+	00
+
+@main-split
+	=form-master
+	=form-detail
+	14
+	00
+	=str-title
+
+@title "Split 20 "Test 00
+@hints 00
+@hdr-master "Master 00
+@hdr-detail "Detail 00
+@str-title "Detail 20 "editor 00
+@buf-dtext 0a 00 $8
+@btn-done "Done 00
+
+@val-mlist 04 00 =m-items =m-flags
+@m-items
+	"Alpha 00 "Bravo 00 "Charlie 00 "Delta 00 00
+@m-flags 00 00 00 00
+
+@s-compact "compact 20 "tier 00
+@s-dbg "dbg 00
+@s-pane0 "pane 20 "master 00
+@s-form-master "form 20 "master 00
+@s-mfocus "master 20 "focus 00
+@s-clean "tick 20 "clean 00
+@s-rail-tw "rail 20 "width 00
+@s-rail-col "rail 20 "column 00
+@s-rail-thumb "rail 20 "thumb 00
+@s-rail-clamp "rail 20 "clamped 00
+@s-pane1 "pane 20 "detail 00
+@s-form-detail "form 20 "detail 00
+@s-dfocus "detail 20 "focus 00
+@s-clean2 "tick 20 "clean 20 "2 00
+@s-esc-pane "esc 20 "pane 00
+@s-esc-form "esc 20 "form 00
+@s-wide "wide 20 "tier 00
+@s-wide-form "reflow 20 "form 00
+@s-wide-focus "reflow 20 "focus 00
+@s-wide-open "open 20 "in 20 "detail 00
+@s-wide-form2 "open 20 "form 20 "stays 00
+@s-wide-esc "esc 20 "wide 00
+@s-chain "focus 20 "chain 00
+@s-tap-sel "tap 20 "selects 00
+@s-tap-focus "tap 20 "detail 20 "focus 00
+@s-clamp "list 20 "cap 20 "clamped 00
+@s-clean3 "tick 20 "clean 20 "3 00
+
+@on-save ( -> ) JMP2r
+
+~tap.tal
+~ui/all.tal

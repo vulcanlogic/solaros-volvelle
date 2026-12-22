@@ -1,0 +1,17 @@
+( Volvelle UI Toolkit — module bundle.
+  Include at the tail of the ROM, after the host declares its vectors;
+  the host includes lib/ui/zeropage.tal before |0100. Per-widget
+  includes may replace all.tal when a ROM needs only some widgets. )
+( SPDX-License-Identifier: EUPL-1.2 )
+~core.tal
+~draw.tal
+~font.tal
+~label.tal
+~textfield.tal
+~toggle.tal
+~picker.tal
+~number.tal
+~button.tal
+~list.tal
+~split.tal
+~slip.tal

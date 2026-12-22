@@ -1,0 +1,81 @@
+( SPDX-License-Identifier: EUPL-1.2 )
+( Tap test for lib/manifest.tal: dispatch over a Nebu-style manifest )
+( table, category iteration, and stack discipline. )
+( Run via the pi-uxn harness: uxn_test lib/manifest.test.tal )
+
+|00 @System &vector $2 &expansion $2 &wst $1 &rst $1 &meta $2 &r $2 &g $2 &b $2 &debug $1 &state $1
+|10 @Console &vector $2 &read $1 &pad $4 &write $1
+|d0 @AgentTest &plan $2 &assert $1 &mark $1 &check $1 &msg $2 &snap $2 &len $2 &done $1
+
+|0100
+	;tap-init JSR2
+	#000e ;tap-plan JSR2
+
+	( dispatch: letter bindings )
+	#02 #65 ;manifest/scan JSR2 ;do-edit ;s-alt-e ;tap-is JSR2
+	#02 #73 ;manifest/scan JSR2 ;do-save ;s-alt-s ;tap-is JSR2
+	#01 #78 ;manifest/scan JSR2 ;do-cut ;s-ctrl-x ;tap-is JSR2
+	( dispatch: arrow-button entries carry key 00 )
+	#10 #00 ;manifest/scan JSR2 ;do-up ;s-up ;tap-is JSR2
+	( misses )
+	#02 #7a ;manifest/scan JSR2 LIT2 ffff ;s-unbound ;tap-is JSR2
+	#00 #00 ;manifest/scan JSR2 LIT2 ffff ;s-unbound ;tap-is JSR2
+	( no fuzzy prefix: Ctrl+Shift+E is not Alt+E )
+	#07 #65 ;manifest/scan JSR2 LIT2 ffff ;s-unbound ;tap-is JSR2
+
+	( category iteration )
+	;manifest/dat ;manifest/next JSR2 ;cat-edit ;s-next1 ;tap-is JSR2
+	;cat-edit ;manifest/next JSR2 #0000 ;s-next2 ;tap-is JSR2
+	( category header: name pointer points at the dict string )
+	;manifest/dat INC2 LDA2 ;dict/main ;s-name ;tap-is JSR2
+	( helpers: entry count and entry pointers )
+	;cat-main manifest/count
+	#0002 ;s-count ;tap-is JSR2
+	;cat-main #0001 manifest/entry
+	LDAk #00 SWP #0002 ;s-emod ;tap-is JSR2
+	INC2 LDA #00 SWP #0073 ;s-ekey ;tap-is JSR2
+
+	( stack discipline: scan is 2 in / 2 out )
+	;tap-mark JSR2
+	#02 #65 ;manifest/scan JSR2 POP2
+	#00 ;tap-check JSR2
+
+	;tap-done JSR2
+BRK
+
+@s-alt-e "Alt+E 20 "dispatch 00
+@s-alt-s "Alt+S 20 "dispatch 00
+@s-ctrl-x "Ctrl+X 20 "dispatch 00
+@s-up "Up 20 "dispatch 00
+@s-unbound "unbound 20 "-> 20 "0xffff 00
+@s-next1 "next 20 "category 00
+@s-next2 "next 20 "past 20 "end 00
+@s-name "category 20 "name 20 "pointer 00
+@s-count "entry 20 "count 00
+@s-emod "entry 20 "mod 00
+@s-ekey "entry 20 "key 00
+
+@do-edit ( -> ) JMP2r
+@do-save ( -> ) JMP2r
+@do-cut ( -> ) JMP2r
+@do-up ( -> ) JMP2r
+
+@manifest/dat
+@cat-main _{ =dict/main
+	02 "e =do-edit =dict/edit
+	02 "s =do-save =dict/save
+	}
+@cat-edit _{ =dict/edit
+	01 "x =do-cut =dict/cut
+	10 00 =do-up =dict/up
+	}
+( ) 00
+
+@dict/main "Main 00
+	&edit "Edit 00
+	&save "Save 00
+	&cut "Cut 00
+	&up "Up 00
+
+~manifest.tal
+~tap.tal

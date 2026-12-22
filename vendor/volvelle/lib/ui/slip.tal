@@ -1,0 +1,136 @@
+( Volvelle UI Toolkit — modal slip overlay: a centered card that owns
+  the viewport while open and restores the covered view on dismiss.
+  app.md §5.3 ui-modal; the picker's dropdown and form-level dialogs
+  build on it. One slip at a time; geometry invalidation (viewport or
+  scale change) closes it.
+  The slip record lives in application RAM:
+    +00 form*  2B  the slip's descriptor table
+    +02 title* 2B  card title string (0000 = no title row) )
+( SPDX-License-Identifier: EUPL-1.2 )
+
+@ui/slip ( rec* -> )
+	( one slip at a time: opening while open is ignored )
+	;ui/slip-rec* LDA2 #0000 NEQ2 ?&sl-done
+	( park the covered view: form, focus, scroll and the viewport
+	  offsets — all restored by ui/slip-close )
+	.ui-zp/form* LDZ2 ;ui/slip-form* STA2
+	.ui-zp/focus* LDZ2 ;ui/slip-focus* STA2
+	.ui-zp/scroll-y LDZ2 ;ui/slip-scroll* STA2
+	.ui-zp/off-x LDZ2 ;ui/slip-off-x* STA2
+	.ui-zp/off-y LDZ2 ;ui/slip-off-y* STA2
+	DUP2 ;ui/slip-rec* STA2
+	( measure the slip form: the widest col+w and the bottom-most row;
+	  the walk pointer parks in scratch — every read re-derives from it,
+	  so a byte on the stack can never pose as the descriptor base )
+	#00 ;&sm-w STA
+	#00 ;&sm-r STA
+	LDA2
+	&sm-loop
+		;&sm-p STA2
+		;&sm-p LDA2 LDA #00 EQU ?&sm-done
+		;&sm-p LDA2 #0002 ADD2 LDA
+		;&sm-p LDA2 #0003 ADD2 LDA
+		ADD
+		DUP ;&sm-w LDA GTH ?&sm-w-store
+		POP !&sm-w-next
+		&sm-w-store ;&sm-w STA
+		&sm-w-next
+		;&sm-p LDA2 #0001 ADD2 LDA
+		DUP ;&sm-r LDA GTH ?&sm-r-store
+		POP !&sm-r-next
+		&sm-r-store ;&sm-r STA
+		&sm-r-next
+		;&sm-p LDA2 #000c ADD2 !&sm-loop
+	&sm-done
+	( card size in cells: content plus a 1-cell border all round; row
+	  0 inside the border carries the title, content rows start at 1 )
+	;&sm-w LDA #02 ADD ;&sl-w STA
+	;&sm-r LDA #03 ADD ;&sl-h STA
+	( center: clamped so an oversized card pins to the top-left )
+	.Screen/width DEI2 ui/cols-of NIP ;&sm-w STA
+	;&sm-w LDA ;&sl-w LDA LTH ?&sl-x0
+	;&sm-w LDA ;&sl-w LDA SUB #01 SFT ;&sl-x STA
+	!&sl-x-done
+	&sl-x0 #00 ;&sl-x STA
+	&sl-x-done
+	.Screen/height DEI2 ui/rows-of NIP ;&sm-r STA
+	;&sm-r LDA ;&sl-h LDA LTH ?&sl-y0
+	;&sm-r LDA ;&sl-h LDA SUB #01 SFT ;&sl-y STA
+	!&sl-y-done
+	&sl-y0 #00 ;&sl-y STA
+	&sl-y-done
+	( repoint the viewport origin at the card's inner top-left: the
+	  widget walk then paints inside the card unchanged )
+	;ui/slip-off-x* LDA2 ;&sl-x LDA #00 SWP .ui-zp/cell-w LDZ #00 SWP MUL2
+	ADD2 .ui-zp/cell-w LDZ #00 SWP ADD2 .ui-zp/off-x STZ2
+	;ui/slip-off-y* LDA2 ;&sl-y LDA #00 SWP .ui-zp/cell-h LDZ #00 SWP MUL2
+	ADD2 .ui-zp/cell-h LDZ #00 SWP ADD2 .ui-zp/off-y STZ2
+	.ui-zp/off-x LDZ2 ;ui/reg-x* STA2
+	;&sl-w LDA #02 SUB ;ui/reg-cols STA
+	( focus the slip's first focusable widget )
+	;ui/slip-rec* LDA2 LDA2 .ui-zp/form* STZ2
+	ui/focus-first
+	#03 ui/mark-dirty
+	&sl-done
+JMP2r
+	&sm-p $2 &sm-w $1 &sm-r $1 &sl-w $1 &sl-h $1 &sl-x $1 &sl-y $1
+
+@ui/slip-restore ( -> )
+	( return the parked view: called by ui/slip-close and, without the
+	  redraw, by ui/calc-viewport before a geometry rebuild )
+	;ui/slip-form* LDA2 .ui-zp/form* STZ2
+	;ui/slip-focus* LDA2 .ui-zp/focus* STZ2
+	;ui/slip-scroll* LDA2 .ui-zp/scroll-y STZ2
+	;ui/slip-off-x* LDA2 .ui-zp/off-x STZ2
+	;ui/slip-off-y* LDA2 .ui-zp/off-y STZ2
+	#0000 ;ui/slip-rec* STA2
+JMP2r
+
+@ui/slip-close ( -> )
+	( dismiss: restore the covered view and repaint it )
+	;ui/slip-rec* LDA2 #0000 EQU2 ?&sc-done
+	ui/slip-restore
+	ui/reg-full
+	#03 ui/mark-dirty
+	&sc-done
+JMP2r
+
+@ui/slip-esc ( -- flag )
+	( Esc closes an open slip and reports the key consumed )
+	;ui/slip-rec* LDA2 #0000 EQU2 ?&se-no
+	ui/slip-close
+	#01
+	JMP2r
+	&se-no
+	#00
+JMP2r
+
+@ui/slip-frame ( -> )
+	( the card: paper interior, 1px ink frame with 2px rounded corners
+	  — draw/frame, app.md §5.3 ui-modal, hig §2.5 soft geometry )
+	;ui/slip-off-x* LDA2 ;&sl-x LDA #00 SWP .ui-zp/cell-w LDZ #00 SWP MUL2 ADD2 ;&fx STA2
+	;ui/slip-off-y* LDA2 ;&sl-y LDA #00 SWP .ui-zp/cell-h LDZ #00 SWP MUL2 ADD2 ;&fy STA2
+	;&sl-w LDA #00 SWP .ui-zp/cell-w LDZ #00 SWP MUL2 ;&fw STA2
+	;&sl-h LDA #00 SWP .ui-zp/cell-h LDZ #00 SWP MUL2 ;&fh STA2
+	( paper interior first: a pixel-exact fill 1px inside where the
+	  frame will sit — cell-based fills would leave the card's margin
+	  bands showing the previous frame through )
+	;&fy LDA2 #0001 ADD2 ;&sf-y STA2
+	;&fh LDA2 #0002 SUB2 ;&sf-n STA2
+	&sf-fill
+		;&sf-n LDA2 #0000 EQU2 ?&sf-fill-done
+		;&fx LDA2 #0001 ADD2 ;&sf-y LDA2 ;&fw LDA2 #0002 SUB2 #00 draw/hline
+		;&sf-y LDA2 #0001 ADD2 ;&sf-y STA2
+		;&sf-n LDA2 #0001 SUB2 ;&sf-n STA2
+		!&sf-fill
+	&sf-fill-done
+	( the 1px frame over it )
+	;&fx LDA2 ;&fy LDA2 ;&fw LDA2 ;&fh LDA2 #01 draw/frame
+	( title row )
+	;ui/slip-rec* LDA2 INC2 INC2 LDA2 DUP2 #0000 EQU2 ?&sf-notitle
+	#00 #00 ;&sl-w LDA #02 SUB #01 draw/text-clip
+	JMP2r
+	&sf-notitle
+	POP2
+JMP2r
+	&fx $2 &fy $2 &fw $2 &fh $2 &sf-y $2 &sf-n $2

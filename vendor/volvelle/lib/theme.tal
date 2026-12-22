@@ -1,0 +1,80 @@
+( SPDX-License-Identifier: EUPL-1.2 )
+( theme.tal - user .theme loading with Day/Night polarity sides. )
+( )
+( The user theme is one file named `.theme` in the ROM's File device )
+( root: on bare desktop emulators the process working directory, i.e. )
+( the upstream ~/.theme (wiki.xxiivv.com/site/theme.html - 6 raw )
+( bytes: three big-endian shorts r, g, b, each byte holding two 4-bit )
+( channels, colors 0/1 in the high byte and 2/3 in the low). Volvelle )
+( hosts surface that same user file into every ROM's working directory )
+( (utility.md app root), so a single home theme dresses the whole )
+( system. app.md §5.2 is the contract; hig.md §3 the palette roles. )
+( )
+( API, called by the ROM: )
+(   theme/load - at reset: apply the user theme when a full 6-byte )
+(     .theme exists, otherwise the HIG §3 Day palette. Records which )
+(     polarity side the user theme owns in theme/user-pol. )
+(   theme/flip - Alt+I: toggle Day/Night. The user theme serves only )
+(     its own side; the other side falls back to the HIG §3 built-ins )
+(     (Day f0a4, Night 0f5c). An absent or short .theme owns neither. )
+( Side classification weighs the canvas color (index 0) as 5r+9g+2b: )
+( below half scale is Night, at or above is Day. The ROM owns its key )
+( dispatch: call theme/flip where the Alt+I binding arrives, before )
+( printable-key handling. Palette writes recolor in place, so the )
+( caller need not mark anything dirty. )
+
+( the state registers — theme/polar, theme/user-pol, theme/user —
+  are declared by the consumer ROM in its own register file: the
+  inline declarations landed wherever the write pointer ran, which
+  grew into emitted code as ROMs grew. Keep them registered. )
+
+@theme-day ( HIG §3 Day: c0 paper, c1 ink, c2 hairline, c3 accent )
+	f0a4 f0a4 f0a4
+@theme-night ( HIG §3 Night: c0 black, c1 white, c2 dim, c3 pale )
+	0f5c 0f5c 0f5c
+
+@theme-path ".theme 00
+
+@theme/load ( -> )
+	;theme-path .File/name DEO2
+	#0006 .File/length DEO2
+	;theme/user .File/read DEO2
+	.File/success DEI2 #0006 EQU2 ?&owned
+	( absent or short file: Volvelle defaults, no side owned )
+	#ff ;theme/user-pol STA
+	#00 ;theme/polar STA
+	;theme-day theme/apply
+	JMP2r
+	&owned
+	( the user theme becomes the default for its own side )
+	theme/classify DUP ;theme/user-pol STA
+	;theme/polar STA
+	;theme/user theme/apply
+	JMP2r
+
+@theme/flip ( -> )
+	;theme/polar LDA #01 EOR DUP ;theme/polar STA
+	( the user theme serves only its own side )
+	;theme/user-pol LDA EQU ?&user-side
+	;theme/polar LDA #00 EQU ?&day
+	;theme-night theme/apply
+	JMP2r
+	&day
+	;theme-day theme/apply
+	JMP2r
+	&user-side
+	;theme/user theme/apply
+	JMP2r
+
+@theme/apply ( raw* -> )
+	DUP2 LDA2 .System/r DEO2
+	INC2 INC2 LDA2k .System/g DEO2
+	INC2 INC2 LDA2 .System/b DEO2
+	JMP2r
+
+@theme/classify ( -- pol )
+	;theme/user LDA #04 SFT #05 MUL
+	;theme/user INC2 INC2 LDA #04 SFT #09 MUL ADD
+	;theme/user #0004 ADD2 LDA #04 SFT #02 MUL ADD
+	#78 LTH
+	JMP2r

@@ -1,0 +1,81 @@
+( SPDX-License-Identifier: EUPL-1.2 )
+( lib/context.test.tal — TAP tests for lib/context.tal: view loading with
+  graceful fallback, line counting and indexing, and the plumb nudge
+  round trip through the File device. Runs under any emulator: the pi-uxn
+  harness picks the AgentTest device, a vanilla run emits TAP lines on
+  Console 0x18 (platform/web/test/context-tal.test.mjs captures them). )
+
+|00 @System &vector $2 &expansion $2 &wst $1 &rst $1 &meta $2 &r $2 &g $2 &b $2 &debug $1 &state $1
+|10 @Console &vector $2 &read $5 &type $1 &write $1 &error $1
+|a0 @File &vector $2 &success $2 &stat $2 &delete $1 &append $1 &name $2 &length $2 &read $2 &write $2
+
+|0000
+@ctx-cap $2
+@ctx-buf $2
+@ctx-len $2
+@ctx-n $2
+@ctx-i $2
+@ctx-src $2
+@ctx-dst $2
+@ctx-end $2
+@ctx-b $1
+@buf-focus $40
+@buf-plumb $40
+
+|0100
+	tap-init
+	#0008 tap-plan
+
+	( seed the focus view the synthesizer wrote: 43 bytes )
+	;path-focus .File/name DEO2
+	;body-src ctx-slen .File/length DEO2
+	;body-src .File/write DEO2
+
+	( 1. a granted view loads: the TSV body, NUL-terminated )
+	;path-focus ;buf-focus #0040 ctx-load
+	#0027 ;s-load tap-is
+	( 2. the line count: header + 2 rows = 3 )
+	;buf-focus ctx-count-lines
+	#0003 ;s-count tap-is
+	( 3. the first line is the TSV header: 'k' of "kind" )
+	;buf-focus #0000 ctx-line
+	DUP2 ;buf-focus EQU2 #00 SWP #0001 ;s-line-found tap-is
+	LDA #00 SWP #006b ;s-line-char tap-is
+	( 4. an out-of-range index returns the null pointer )
+	;buf-focus #0009 ctx-line
+	#0000 EQU2 #00 SWP #0001 ;s-line-miss tap-is
+	( 5. an absent view loads zero lines: the standalone floor )
+	;path-absent ;buf-focus #0040 ctx-load
+	#0000 ;s-absent tap-is
+	( 6. the nudge writes the plumb message: 33 bytes )
+	;path-plumb .File/name DEO2
+	#0000 .File/length DEO2
+	#01 .File/delete DEO
+	;subject ;buf-plumb ctx-nudge
+	( read it back: "to: context\nnudge: notes/todo.md\n" )
+	;path-plumb ;buf-plumb #0040 ctx-load
+	#0021 ;s-nudge-len tap-is
+	( 7. the message carries the destination: 't' of "to" )
+	;buf-plumb LDA #00 SWP #0074 ;s-nudge-body tap-is
+
+	tap-done
+BRK
+
+( the focus view as the synthesizer renders it: TSV header + 2 rows )
+@body-src "kind 09 "s 09 "score 0a "rom 09 "n 09 "12 0a "s 09 "notes/log.md 09 "7 0a 00
+@subject "notes/todo.md 00
+@path-focus "sys/context/focus 00
+@path-absent "sys/context/missing 00
+@path-plumb "sys/plumb 00
+
+@s-load "focus 20 "loads 00
+@s-count "three 20 "lines 00
+@s-line-found "header 20 "found 00
+@s-line-char "header 20 "char 00
+@s-line-miss "index 20 "misses 00
+@s-absent "absent 20 "floor 00
+@s-nudge-len "nudge 20 "written 00
+@s-nudge-body "nudge 20 "body 00
+
+~context.tal
+~tap.tal

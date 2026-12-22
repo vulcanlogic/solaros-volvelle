@@ -1,0 +1,181 @@
+( SPDX-License-Identifier: EUPL-1.2 )
+( tap.tal - TAP + 0xd0 AgentTest instrumentation library for Uxntal. )
+( ~include this after your rom's own code, e.g. under a |2000 pad. )
+( The including rom declares |00 System and |10 Console itself. )
+( Dual mode: under the pi-uxn harness, assertions go through the )
+( reserved AgentTest device at 0xd0 for structured results; under a )
+( vanilla emulator it falls back to TAP lines on Console 0x18. )
+( Written in classic Uxntal: no anonymous blocks, absolute addresses. )
+
+|2000
+
+@tap/mode $1
+@tap/count $2
+@tap/planned $2
+@tap/fails $2
+@tap/got $2
+@tap/exp $2
+
+( Detect the AgentTest device by its probe port: DEI 0xd1 returns )
+( 0xd0 when the harness is attached, 0x00 on a vanilla emulator. -- )
+@tap-init
+	#d1 DEI #d0 EQU ;tap/mode STA
+	#0000 ;tap/count STA2
+	#0000 ;tap/planned STA2
+	#0000 ;tap/fails STA2
+	JMP2r
+
+( plan: count* -- )
+@tap-plan
+	DUP2 ;tap/planned STA2
+	#0000 ;tap/count STA2
+	#0000 ;tap/fails STA2
+	;tap/mode LDA ?&agent
+	#31 #18 DEO #2e #18 DEO #2e #18 DEO ( "1.." )
+	tap-putd
+	#0a #18 DEO
+	JMP2r
+	&agent
+	#d0 DEO2
+	JMP2r
+
+( done: -- )
+@tap-done
+	;tap/mode LDA ?&agent
+	;tap/planned LDA2 ?&planned
+	#31 #18 DEO #2e #18 DEO #2e #18 DEO
+	;tap/count LDA2 tap-putd
+	#0a #18 DEO
+	&planned
+	;tap/fails LDA2 ?&fail
+	#80 #0f DEO
+	JMP2r
+	&fail
+	#81 #0f DEO
+	JMP2r
+	&agent
+	#01 #df DEO
+	JMP2r
+
+( ok: flag^ msg* -- msg is the top short, flag the byte under it )
+@tap-ok
+	STH2
+	#00 EQU ?&fail
+	;tap/count LDA2 INC2 DUP2 ;tap/count STA2
+	;tap/mode LDA ?&agent-pass
+	;tap/s-ok tap-puts
+	tap-putd
+	#20 #18 DEO #2d #18 DEO #20 #18 DEO
+	STH2r tap-puts
+	#0a #18 DEO
+	JMP2r
+	&agent-pass
+		POP2
+		STH2r #d6 DEO2
+		#01 #d2 DEO
+	JMP2r
+	&fail
+		;tap/fails LDA2 INC2 ;tap/fails STA2
+		;tap/count LDA2 INC2 DUP2 ;tap/count STA2
+		;tap/mode LDA ?&agent-fail
+		;tap/s-not tap-puts
+		tap-putd
+		#20 #18 DEO #2d #18 DEO #20 #18 DEO
+		STH2r tap-puts
+		#0a #18 DEO
+	JMP2r
+	&agent-fail
+		POP2
+		STH2r #d6 DEO2
+		#00 #d2 DEO
+	JMP2r
+
+( is: actual* expected* msg* -- )
+@tap-is
+	STH2
+	DUP2 ;tap/exp STA2
+	OVR2 ;tap/got STA2
+	EQU2
+	STH2r
+	tap-ok
+	;tap/mode LDA ?&agent-done
+	;tap/got LDA2 ;tap/exp LDA2 EQU2 ?&same
+	;tap/s-got tap-puts
+	;tap/got LDA2 tap-putx
+	;tap/s-exp tap-puts
+	;tap/exp LDA2 tap-putx
+	#0a #18 DEO
+	&same
+	&agent-done
+	JMP2r
+
+( diag: msg* -- )
+@tap-diag
+	#23 #18 DEO #20 #18 DEO
+	tap-puts
+	#0a #18 DEO
+	JMP2r
+
+( mark: snapshot the stack depths before a call under test. -- )
+@tap-mark
+	;tap/mode LDA ?&agent
+	JMP2r
+	&agent
+	#01 #d3 DEO
+	JMP2r
+
+( check: delta^ -- verify the marked depths still hold, plus a )
+( signed WST delta for the net bytes the call should leave. )
+@tap-check
+	;tap/mode LDA ?&agent
+	POP
+	JMP2r
+	&agent
+	#d4 DEO
+	JMP2r
+
+( --- strings --- )
+
+@tap/s-ok "ok 20 00
+@tap/s-not "not 20 "ok 20 00
+@tap/s-got "# 20 "got: 20 "0x 00
+@tap/s-exp ", 20 "expected: 20 "0x 00
+
+( --- helpers --- )
+
+( str* -- print a NUL-terminated string to stdout )
+@tap-puts
+	&loop
+		LDAk DUP ?&emit
+		POP POP2 JMP2r
+	&emit
+		#18 DEO
+		INC2 !&loop
+
+( num* -- print a 16-bit number in decimal )
+@tap-putd
+	DUP2 #000a LTH2 ?&one
+	DUP2 #000a DIV2 tap-putd
+	#000a DIV2k SWP2 MUL2 SUB2
+	NIP #30 ADD #18 DEO
+	JMP2r
+	&one
+	NIP #30 ADD #18 DEO
+	JMP2r
+
+( num* -- print a 16-bit number in hex )
+@tap-putx
+	DUP2 #08 SFT2 NIP tap-putx1
+	#00ff AND2 NIP tap-putx1
+	JMP2r
+
+( byte^ -- print one hex byte )
+@tap-putx1
+	DUP #04 SFT tap-putnib
+	#0f AND tap-putnib
+	JMP2r
+
+( nib^ -- print one hex nibble )
+@tap-putnib
+	DUP #09 GTH #27 MUL ADD #30 ADD #18 DEO
+	JMP2r

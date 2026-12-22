@@ -1,0 +1,124 @@
+( SPDX-License-Identifier: EUPL-1.2 )
+( Pixel-space text: verbatim copies of draw/text-clip and draw/text-mono )
+( whose only change is the entry conversion — the y/x arrive as pixels, )
+( so the 24px launcher rows (launcher.md §4.3) can carry 8x16 text. )
+( Depends on ui.tal's atlas pointers and the ui-zp cell metrics; the )
+( batched band fill below is fill-cell's chunk engine at a pixel origin. )
+
+@px/fill-band ( x* y* w* h* color -- )
+	;&color-band STA
+	;&h-band STA2
+	;&w-band STA2
+	;&y-band STA2
+	;&x-band STA2
+	;font-atlas #05f0 ADD2 .Screen/addr DEO2 ( solid tile )
+	;&h-band LDA2 #03 SFT2 NIP ;&strips-band STA
+	;&strips-band LDA #00 EQU ?&pb-skip
+	&pb-strip-loop
+		;&x-band LDA2 ;&cur-x-band STA2
+		&pb-chunk-loop
+			;&cur-x-band LDA2 .Screen/x DEO2
+			;&y-band LDA2 .Screen/y DEO2
+			;&x-band LDA2 ;&w-band LDA2 ADD2
+			;&cur-x-band LDA2 SUB2 ( remaining px )
+			DUP2 #0080 LTH2 ?&pb-chunk-rem
+			#f2 .Screen/auto DEO
+			;&color-band LDA .Screen/sprite DEO
+			;&cur-x-band LDA2 #0080 ADD2 ;&cur-x-band STA2
+			POP2
+			!&pb-chunk-loop
+		&pb-chunk-rem
+			DUP2 #0000 EQU2 ?&pb-chunk-done
+			DUP2 #03 SFT2 NIP #01 SUB #40 SFT #02 ORA .Screen/auto DEO
+			;&color-band LDA .Screen/sprite DEO
+		&pb-chunk-done
+			POP2
+			;&y-band LDA2 #0008 ADD2 ;&y-band STA2
+			;&strips-band LDA #01 SUB DUP ;&strips-band STA
+			#00 NEQ ?&pb-strip-loop
+	&pb-skip
+JMP2r
+&x-band $2 &y-band $2 &w-band $2 &h-band $2 &strips-band $1 &cur-x-band $2 &color-band $1
+
+@px/text-prop ( str* x* y* max-cols color -- px-origin Atkinson run )
+	;ui/prop-font LDA2 !&text-run
+@px/text-mono ( str* x* y* max-cols color -- px-origin mono Atkinson run )
+	;ui/mono-font LDA2
+	&text-run
+	;&font-text-clip STA2
+	;&color-text-clip STA
+	;&max STA
+	( the caller passes pixel coordinates: the 24px list rows sit off
+	  the 8/16 cell grid, so the grid conversion must not happen )
+	;&y-text-clip STA2
+	;&x-text-clip STA2
+	#00 ;&cnt STA
+	( tile counts: halves = cell-w >> 3 right, strips = cell-h >> 3 down;
+	  drawn explicitly per tile so the glyph base stays exact at every scale )
+	.ui-zp/cell-w LDZ #03 SFT ;&halves STA
+	( strips = the atlas glyph height in 8px units: stride / 8 / halves —
+	  the compact atlas glyphs are 8px tall in a 16px cell; deriving the
+	  strips from cell-h would read the next glyph as a second strip )
+	;ui/stride LDA2 #03 SFT2 NIP ;&halves LDA DIV ;&strips STA
+	#00 .Screen/auto DEO
+
+	&loop
+		LDAk DUP #00 EQU ?&done ( str* char; keep char for the atlas index )
+		( max-cols truncation: both exits leave [str* char] for the
+		  shared POP2 POP epilogue )
+		;&cnt LDA ;&max LDA EQU ?&done
+		( Nordic letters: slot table at atlas + 96*stride + (ch - 0xa0), )
+		( 1-based slot into the glyph block after it; 0 = draw '?' )
+		DUP #a0 LTH ?&ascii
+		DUP #a0 SUB #00 SWP ;&font-text-clip LDA2 ADD2 ;ui/stride LDA2 #0060 MUL2 ADD2 LDA
+		DUP #00 NEQ ?&nordic
+		POP POP #3f ( unsupported: replace with '?' )
+		&ascii
+		( base = atlas + (ch - 0x20) * glyph-stride )
+		#20 SUB #00 SWP ;ui/stride LDA2 MUL2 ;&font-text-clip LDA2 ADD2
+		!&base
+		&nordic
+		( base = atlas + 96*stride + 96 + (slot-1)*stride )
+		#01 SUB #00 SWP ;ui/stride LDA2 MUL2 ;&font-text-clip LDA2 ADD2
+		;ui/stride LDA2 #0060 MUL2 ADD2 #0060 ADD2
+		NIP ( drop ch, keep the glyph base )
+		&base
+		;&glyph-base STA2
+		#00 ;&half STA
+		&half-loop
+			;&glyph-half-run JSR2
+			;&half LDA INC DUP ;&half STA
+			;&halves LDA LTH ,&half-loop JCN
+		( advance one cell )
+		;&x-text-clip LDA2 .ui-zp/cell-w LDZ #00 SWP ADD2 ;&x-text-clip STA2
+		;&cnt LDA INC ;&cnt STA
+		INC2 !&loop
+	&done
+	POP2 POP ( str* char left by both exit paths )
+JMP2r
+
+&glyph-half-run ( -- one column block of the current glyph: strips*8px tall )
+	;&glyph-base LDA2 ;&half LDA #00 SWP .ui-zp/cell-h LDZ #00 SWP MUL2 ADD2
+	;&half-base STA2
+	#00 ;&glyph-strip STA
+	&glyph-strip-loop
+		;&x-text-clip LDA2 ;&half LDA #00 SWP #30 SFT2 ADD2 .Screen/x DEO2
+		;&y-text-clip LDA2 ;&glyph-strip LDA #00 SWP #30 SFT2 ADD2 .Screen/y DEO2
+		( addr = half base + strip*8 )
+		;&half-base LDA2 ;&glyph-strip LDA #00 SWP #30 SFT2 ADD2
+		.Screen/addr DEO2
+		( ink 0 = light-on-dark text: blend 0 on the bg layer paints
+		  sprite ink as color 0 and leaves blank cells untouched, so
+		  paper glyphs land on the dark bar fill; inks 1-3 use the
+		  transparent-background blend c*5 )
+		;&color-text-clip LDA DUP #00 EQU ?&ink-zero
+		#05 MUL !&ink-deo
+		&ink-zero POP #00
+		&ink-deo .Screen/sprite DEO
+		;&glyph-strip LDA INC DUP ;&glyph-strip STA
+		;&strips LDA LTH ,&glyph-strip-loop JCN
+JMP2r
+
+&x-text-clip $2 &y-text-clip $2 &max $1 &color-text-clip $1 &cnt $1 &font-text-clip $2
+&halves $1 &strips $1 &half $1 &glyph-strip $1 &glyph-base $2 &half-base $2
+

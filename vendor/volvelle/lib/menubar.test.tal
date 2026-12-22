@@ -1,0 +1,134 @@
+( SPDX-License-Identifier: EUPL-1.2 )
+( Tap test for lib/menubar.tal: category switching, Alt+letter and )
+( softkey dispatch, strict modifier matching, layout hit ranges across )
+( the HIG §4.2 zoom steps, and the render path. )
+( Run via the pi-uxn harness: uxn_test lib/menubar.test.tal )
+( Visual check: uxn_ui_sim lib/menubar.test.tal draws the bar. )
+
+|00 @System &vector $2 &expansion $2 &wst $1 &rst $1 &meta $2 &r $2 &g $2 &b $2 &debug $1 &state $1
+|10 @Console &vector $2 &read $1 &pad $4 &write $1
+|20 @Screen &vector $2 &width $2 &height $2 &auto $1 &pad $1 &x $2 &y $2 &addr $2 &pixel $1 &sprite $1
+|80 @Controller &vector $2 &button $1 &key $1
+|90 @Mouse &vector $2 &x $2 &y $2 &state $1 &pad $3 &scrollx $2 &scrolly $2
+|d0 @AgentTest &plan $2 &assert $1 &mark $1 &check $1 &msg $2 &snap $2 &len $2 &done $1
+
+|0100
+	;tap-init JSR2
+	#0015 ;tap-plan JSR2
+	#0140 #00f0 menubar/resize
+	menubar/init
+	;cat-main menubar/set-cat
+	( category state )
+	;menubar/vis-n LDA #00 SWP #0003 ;s-visn ;tap-is JSR2
+	;menubar/count LDA #00 SWP #0003 ;s-count2 ;tap-is JSR2
+	( Alt+N dispatches and runs the ROM routine )
+	#02 #6e menubar/key #00 SWP
+	#0001 ;s-consumed ;tap-is JSR2
+	;act-flag LDA #00 SWP #0001 ;s-new ;tap-is JSR2
+	( Alt+S )
+	#02 #73 menubar/key POP
+	;act-flag LDA #00 SWP #0002 ;s-save ;tap-is JSR2
+	( Ctrl+N is not a menu binding )
+	#01 #6e menubar/key #00 SWP
+	#0000 ;s-notcons ;tap-is JSR2
+	( unbound plain key passes through )
+	#00 #78 menubar/key #00 SWP
+	#0000 ;s-notcons ;tap-is JSR2
+	( softkey #f2 dispatches the second visible entry )
+	#00 #f2 menubar/key POP
+	;act-flag LDA #00 SWP #0002 ;s-save2 ;tap-is JSR2
+	( softkey #f4 is out of range )
+	#00 #f4 menubar/key #00 SWP
+	#0000 ;s-notcons ;tap-is JSR2
+	( second category )
+	;cat-edit menubar/set-cat
+	( Alt+X must NOT dispatch: cut is Ctrl+X )
+	#02 #78 menubar/key #00 SWP
+	#0000 ;s-notcons ;tap-is JSR2
+	( Alt+C dispatches copy )
+	#02 #63 menubar/key POP
+	;act-flag LDA #00 SWP #0004 ;s-copy ;tap-is JSR2
+	( softkey #f1 in the edit category dispatches copy )
+	#00 #f1 menubar/key POP
+	;act-flag LDA #00 SWP #0004 ;s-copy2 ;tap-is JSR2
+	( layout hit ranges at the Standard zoom: Copy 8..40, gap 40..48, Cut 48..72 )
+	menubar/layout
+	#0008 #00e8 menubar/hit
+	#0000 ;s-hit0 ;tap-is JSR2
+	#0020 #00e8 menubar/hit
+	#0000 ;s-hitw0 ;tap-is JSR2
+	#002c #00e8 menubar/hit
+	#ffff ;s-hitgap ;tap-is JSR2
+	#0030 #00e8 menubar/hit
+	#0001 ;s-hit1 ;tap-is JSR2
+	#0008 #00d0 menubar/hit
+	#ffff ;s-hity ;tap-is JSR2
+	( zoom step 0: 8px bar )
+	#00 menubar/set-scale
+	menubar/layout
+	#0008 #00ef menubar/hit
+	#0000 ;s-hit0 ;tap-is JSR2
+	#0008 #00ee menubar/hit
+	#0000 ;s-hitw0 ;tap-is JSR2
+	( zoom step 2: 24px bar, 16px cells )
+	#02 menubar/set-scale
+	menubar/layout
+	#0008 #00e8 menubar/hit
+	#0000 ;s-hit0 ;tap-is JSR2
+	#0008 #00cf menubar/hit
+	#ffff ;s-hity ;tap-is JSR2
+	( render the bar for the visual check )
+	#01 menubar/set-scale
+	menubar/draw
+	;tap-done JSR2
+BRK
+
+@act-flag ( -- ) $1
+@act/new ( -> ) #01 ;act-flag STA JMP2r
+@act/save ( -> ) #02 ;act-flag STA JMP2r
+@act/del ( -> ) #03 ;act-flag STA JMP2r
+@act/copy ( -> ) #04 ;act-flag STA JMP2r
+@act/cut ( -> ) #05 ;act-flag STA JMP2r
+@act/up ( -> ) #06 ;act-flag STA JMP2r
+
+@s-visn "visible 20 "count 00
+@s-count2 "entry 20 "count 00
+@s-consumed "consumed 00
+@s-notcons "not 20 "consumed 00
+@s-new "Alt+N 20 "action 00
+@s-save "Alt+S 20 "action 00
+@s-save2 "softkey 20 "f2 00
+@s-copy "Alt+C 20 "action 00
+@s-copy2 "softkey 20 "f1 00
+@s-hit0 "hit 20 "word 20 "0 00
+@s-hit1 "hit 20 "word 20 "1 00
+@s-hitgap "hit 20 "gap 00
+@s-hitw0 "hit 20 "inside 20 "w0 00
+@s-hity "hit 20 "above 20 "bar 00
+
+@manifest/dat
+@cat-main _{ =dict/main
+	02 "n =act/new =dict/new
+	02 "s =act/save =dict/save
+	02 "d =act/del =dict/del
+	}
+@cat-edit _{ =dict/edit
+	02 "c =act/copy =dict/copy
+	01 "x =act/cut =dict/cut
+	10 00 =act/up =dict/up
+	}
+( ) 00
+
+@dict/main "Main 00
+	&new "New 00
+	&save "Save 00
+	&del "Delete 00
+	&edit "Edit 00
+	&copy "Copy 00
+	&cut "Cut 00
+	&up "Up 00
+
+~tap.tal
+~manifest.tal
+~menubar.tal
+~../fonts/volvelle-fonts.tal

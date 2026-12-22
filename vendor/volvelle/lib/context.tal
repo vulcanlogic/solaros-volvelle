@@ -1,0 +1,120 @@
+( SPDX-License-Identifier: EUPL-1.2 )
+( lib/context.tal — ROM-side access to the host's sys/context/ views,
+  docs/context.md 7: bounded, File-device-only readers for the focus and
+  related views with graceful fallback when the tree or the capability is
+  absent — the standalone floor: zero lines, no nudge — and the nudge
+  dispatch through sys/plumb, context.md 3.3: the ROM's only feedback
+  channel. No assumptions beyond the File device; bounded buffers per
+  app.md 8. Uxntal comments never nest: no inner parentheses. )
+
+( The zero-page variables are declared by the including ROM, dot-form
+  (the spool.tal pattern): @ctx-cap $2, @ctx-buf $2, @ctx-len $2,
+  @ctx-n $2, @ctx-i $2, @ctx-src $2, @ctx-dst $2, @ctx-end $2, @ctx-b $1.
+  STA/STZ pop the ADDRESS from the top: push the value first, then the
+  address. Stack signatures follow utility.md 3. )
+
+( ctx-load: read a sys/context file into buf, capped at cap-1, and
+  NUL-terminate. Returns the byte count read — 0 when the file or the
+  capability is absent. cap must leave one byte for the NUL.
+  ( path* buf* cap* -- len* ) )
+@ctx-load ( path* buf* cap* -- len* )
+	.ctx-cap STZ2
+	.ctx-buf STZ2
+	.File/name DEO2
+	.ctx-cap LDZ2 #0001 SUB2 .File/length DEO2
+	.ctx-buf LDZ2 .File/read DEO2
+	.File/success DEI2 .ctx-len STZ2
+	#00 .ctx-buf LDZ2 .ctx-len LDZ2 ADD2 STA
+	.ctx-len LDZ2 JMP2r
+
+( ctx-count-lines: count non-empty lines in a NUL-terminated buffer.
+  ( buf* -- n* ) )
+@ctx-count-lines ( buf* -- n* )
+	#0000 .ctx-n STZ2
+	&line
+		LDAk #00 EQU ?&done
+		.ctx-n LDZ2 INC2 .ctx-n STZ2
+		&skip
+			LDAk #00 EQU ?&done
+			LDAk #0a EQU ?&end-line
+			INC2 !&skip
+		&end-line
+		LDAk #00 EQU ?&done
+		INC2 !&line
+	&done
+	POP2
+	.ctx-n LDZ2 JMP2r
+
+( ctx-line: the pointer of the idx-th non-empty line, or 0 when the
+  buffer holds fewer lines.
+  ( buf* idx* -- line* ) )
+@ctx-line ( buf* idx* -- line* )
+	.ctx-i STZ2
+	#0000 .ctx-n STZ2
+	&line
+		LDAk #00 EQU ?&miss
+		.ctx-n LDZ2 .ctx-i LDZ2 EQU2 ?&found
+		&skip
+			LDAk #00 EQU ?&miss
+			LDAk #0a EQU ?&end-line
+			INC2 !&skip
+		&end-line
+		.ctx-n LDZ2 INC2 .ctx-n STZ2
+		LDAk #00 EQU ?&miss
+		INC2 !&line
+	&found
+		JMP2r
+	&miss
+		#0000
+	JMP2r
+
+( ctx-nudge: dispatch a nudge for subject through sys/plumb, using buf as
+  scratch (>= 48 bytes). The message is the plumb grammar's key: value
+  form with the context destination; the host consumes the file on its
+  slow cadence.
+  ( subject* buf* -- ) )
+@ctx-nudge ( subject* buf* -- )
+	( the buffer start rides in ctx-n and the subject in ctx-i — the top
+	  of the stack is buf: save it first — ctx-append clobbers ctx-src and
+	  ctx-dst as the chain progresses )
+	.ctx-n STZ2
+	.ctx-i STZ2
+	.ctx-n LDZ2 ;&hdr ctx-append
+	;&ctx-nudge-key ctx-append
+	.ctx-i LDZ2 ctx-append
+	;&ctx-nl ctx-append
+	( truncate-then-write: the append flag off, length = cursor - start )
+	#00 .File/append DEO
+	;&ctx-plumb-path .File/name DEO2
+	.ctx-dst LDZ2 .ctx-n LDZ2 SUB2 DUP2 .File/length DEO2
+	.ctx-n LDZ2 .File/write DEO2
+	JMP2r
+	&hdr "to: 20 "context 0a 00
+	&ctx-nudge-key "nudge: 20 00
+	&ctx-nl 0a 00
+	&ctx-plumb-path "sys/plumb 00
+
+( ctx-append: copy src (NUL-terminated, without the NUL) at dst; returns
+  the new cursor. ( dst* src* -- end* ) )
+@ctx-append ( dst* src* -- end* )
+	.ctx-src STZ2
+	.ctx-dst STZ2
+	&loop
+		.ctx-src LDZ2 LDA #00 EQU ?&end
+		.ctx-src LDZ2 LDA .ctx-dst LDZ2 STA
+		.ctx-src LDZ2 INC2 .ctx-src STZ2
+		.ctx-dst LDZ2 INC2 .ctx-dst STZ2
+		!&loop
+	&end
+	.ctx-dst LDZ2 JMP2r
+
+( ctx-slen: NUL-terminated byte count. ( buf* -- len* ) )
+@ctx-slen ( buf* -- len* )
+	DUP2 .ctx-end STZ2
+	&loop
+		LDAk #00 EQU ?&done
+		INC2 !&loop
+	&done
+	( the walked pointer is still on the stack: len = walked - buf )
+	.ctx-end LDZ2 SUB2
+	JMP2r

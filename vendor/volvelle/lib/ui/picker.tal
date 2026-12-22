@@ -1,0 +1,18 @@
+( Volvelle UI Toolkit — picker widget. enum selector: dotted frame, value cycled from an option list. )
+( SPDX-License-Identifier: EUPL-1.2 )
+@ui/t-select ( type -- )
+	POP
+	( selector field: dotted border, value padded one cell )
+	STH2kr #0002 ADD2 LDA #00 SWP ui/col-px
+	;&vrow LDA #00 SWP ui/row-px #0001 ADD2
+	;&w-fit LDA #00 SWP .ui-zp/cell-w LDZ #00 SWP MUL2
+	.ui-zp/widget-h LDZ #00 SWP #0002 SUB2
+	#02
+	draw/dotframe
+	STH2kr #0006 ADD2 LDA2 #0001 ADD2
+	STH2kr #0004 ADD2 LDA2 LDA
+	str/nth
+	STH2kr #0002 ADD2 LDA INC ;&vrow LDA ;&w-fit LDA #02 SUB ;&fg LDA draw/text-clip
+	POP2r
+JMP2r
+

@@ -1,0 +1,188 @@
+( SPDX-License-Identifier: EUPL-1.2 )
+( Layout invariant test for lib/ui.tal: walks the form at every zoom
+  step and viewport size, asserting the list cap stays bounded by the
+  next widget's band (the sibling-overflow regression class) and the
+  tick completes cleanly with balanced stacks.
+  Protocol note: assertions go through tap-ok (flag + message); the
+  tap-check port takes a signed WST delta — 00 for a balanced span —
+  never the assertion flag.
+  Run via the pi-uxn harness: uxn_test lib/ui-layout.test.tal )
+
+|00 @System &vector $2 &wst $1 &rst $1 &pad $4 &r $2 &g $2 &b $2 &debug $1 &state $1
+|20 @Screen &vector $2 &width $2 &height $2 &auto $1 &pad $1 &x $2 &y $2 &addr $2 &pixel $1 &sprite $1
+|90 @Mouse &vector $2 &x $2 &y $2 &state $1 &pad $3 &scrollx $2 &scrolly $2
+|80 @Controller &vector $2 &button $1 &key $1
+|a0 @File &vector $2 &success $2 &stat $2 &delete $1 &append $1 &name $2 &length $2 &read $2 &write $2
+|d0 @AgentTest &plan $2 &assert $1 &mark $1 &check $1 &msg $2 &snap $2 &len $2 &done $1
+|0050 @ui-zp
+	&form* $2 ( Active widget descriptor table pointer )
+	&focus* $2 ( Currently focused 12-byte widget descriptor )
+	&title* $2 ( Top bar title string )
+	&hints* $2 ( Bottom bar hint string )
+	&toast* $2 ( Transient toast message pointer, 0 = none )
+	&toast-ttl $1 ( Remaining frames for toast )
+	&dirty $1 ( Bit 0: full/chrome redraw, Bit 1: focus/widget redraw )
+	&scroll-y $2 ( Vertical scroll offset in pixels )
+	&off-x $2 ( Viewport horizontal centering offset )
+	&off-y $2 ( Viewport vertical centering offset )
+	&ptr-down $1 ( Pointer active flag )
+	&ptr-hold $1 ( Frames held without exceeding slop )
+	&ptr-drag $1 ( 1 = gesture locked to vertical scroll )
+	&down-x* $2 ( Pointer down X )
+	&down-y* $2 ( Pointer down Y )
+	&last-y* $2 ( Previous frame Y for scroll delta )
+	&ctx-open $1 ( 1 = bottom contextual action bar active )
+	&font-scale $1 ( Active font zoom step: 0 compact 8x8, 1 standard 8x16, 2 large 16x24 )
+	&cell-w $1 ( Active cell width in px: 8 / 8 / 16 )
+	&cell-h $1 ( Active cell height in px: 8 / 16 / 24 )
+	&widget-h $1 ( Interactive band height: cell-h, doubled at compact )
+	&inter $1 ( Grid rows per interactive band: 2 at compact, else 1 )
+
+( the theme module's state registers: theme/polar, theme/user-pol,
+  theme/user — declared by the consumer, see lib/theme.tal )
+
+
+|0100
+	;tap-init JSR2
+	#0014 ;tap-plan JSR2
+
+	;form ;title ;hints ui/init
+	;w-text ui/focus
+
+	( scale 0 compact, 320x240 )
+	#00 ui/set-scale
+	#0140 .Screen/width DEO2
+	#00f0 .Screen/height DEO2
+	;tap-mark JSR2
+	#03 ui/mark-dirty ui/tick
+	;sect-cap JSR2
+	;sect-clean JSR2
+
+	( scale 1 standard, 508x374 )
+	#01 ui/set-scale
+	#01fc .Screen/width DEO2
+	#0176 .Screen/height DEO2
+	;tap-mark JSR2
+	#03 ui/mark-dirty ui/tick
+	;sect-cap JSR2
+	;sect-clean JSR2
+
+	( scale 2 large, 1016x749 )
+	#02 ui/set-scale
+	#03f8 .Screen/width DEO2
+	#02ed .Screen/height DEO2
+	;tap-mark JSR2
+	#03 ui/mark-dirty ui/tick
+	;sect-cap JSR2
+	;sect-clean JSR2
+
+	( arrow-step the list at standard: left/right move the selection
+	  through ui/step-focused, then a rows-only tick repaints )
+	#01 ui/set-scale
+	#0140 .Screen/width DEO2
+	#00f0 .Screen/height DEO2
+	;w-list ui/focus
+	;tap-mark JSR2
+	#03 ui/mark-dirty ui/tick
+	#40 .Controller/button DEO ui/on-key
+	#80 .Controller/button DEO ui/on-key
+	#80 .Controller/button DEO ui/on-key
+	#00 .Controller/button DEO
+	#04 ui/mark-dirty ui/tick
+	;sect-cap JSR2
+	;sect-clean JSR2
+
+	( reset scroll and tick once more: the walk must stay clean )
+	#0000 .ui-zp/scroll-y STZ2
+	;tap-mark JSR2
+	#03 ui/mark-dirty ui/tick
+	;sect-cap JSR2
+	;sect-clean JSR2
+
+	;tap-done JSR2
+BRK
+
+( one section check: the list cap must stay within the sibling band
+  and at least 1 so the list renders — assertion + depth check )
+@sect-cap ( -> )
+	;tap-mark JSR2
+	check-cap
+	;s-cap tap-ok
+	#00 ;tap-check JSR2
+JMP2r
+
+( one section check: the tick completed — the dirty flag cleared )
+@sect-clean ( -> )
+	;tap-mark JSR2
+	check-clean
+	;s-clean tap-ok
+	#00 ;tap-check JSR2
+JMP2r
+
+( check-cap: the list cap must stay within the sibling band and at
+  least 1 so the list renders. leaves the pass byte for tap-ok.
+  Uxn order notes: SUB = deeper - top, GTH pushes deeper > top. )
+@check-cap ( -- flag )
+	;ui/tl-cap LDA
+	;ui/tl-nxt LDA
+	;ui/tl-wrow LDA
+	SUB #01 SUB              ( band = nxt - wrow - 1 grid rows )
+	GTH #00 EQU              ( cap <= band )
+	;ui/tl-cap LDA #00 GTH   ( cap >= 1, the list renders )
+	AND
+JMP2r
+
+( check-clean: the tick completed — the dirty flag cleared. )
+@check-clean ( -- flag )
+	.ui-zp/dirty LDZ #00 EQU
+JMP2r
+
+@s-cap "list 20 "cap 20 "bounded 00
+@s-clean "tick 20 "left 20 "dirty 20 "clear 00
+
+( --- the widget form, mirroring the gallery layout --- )
+( descriptors: 12-byte records, 00 terminator; headers type 01,
+  list type 07, buttons type 06 — hig-ordered like the gallery )
+@title "Volvelle 20 "Test 00
+@hints 00
+@buf-text "Hello 20 "Uxn! 00 $0e
+@lbl-toggle "Enable 20 "Sync 00
+@opt-theme "Theme: 20 "Day 00 "Night 00
+@val-toggle 01
+@val-select 00
+@val-number 002a
+@lim-number 0000 0064
+@hdr-a "Header 20 "A 00
+@hdr-b "Header 20 "B 00
+@val-list 08 00 =items =flags
+@items
+	"Item 20 "1 00 "Item 20 "2 00 "Item 20 "3 00
+	"Item 20 "4 00 "Item 20 "5 00 "Item 20 "6 00
+	"Item 20 "7 00 "Item 20 "8 00 00
+@flags 00 00 00 00 00 00 00 00 00
+@btn-a "One 00
+@btn-b "Two 00
+
+( the descriptor table: 12-byte records, 00 terminator — rows mirror
+  the gallery: inputs 1-5, headers 6-7, list 8 (band 8-11), actions
+  header 12, buttons 13 )
+@form
+	01 01 00 28 =hdr-a 0000 0000 0000
+	@w-text 02 02 01 26 =buf-text 0000 0000 0000
+	03 03 01 26 =val-toggle =lbl-toggle 0000 0000
+	04 04 01 26 =val-select =opt-theme 0000 0000
+	05 05 01 26 =val-number =lim-number 0000 0000
+	01 06 00 28 =hdr-a 0000 0000 0000
+	01 07 00 28 =hdr-b 0000 0000 0000
+	@w-list 07 08 01 26 =val-list 0000 0000 0000
+	01 0c 00 28 =hdr-b 0000 0000 0000
+	06 0d 01 09 =btn-a 0000 0000 0000
+	06 0d 0b 07 =btn-b 0000 0000 0000
+	00
+
+( host callback stubs: lib/ui.tal references these )
+@on-save ( -> ) JMP2r
+
+( --- includes --- )
+~tap.tal
+~ui/all.tal

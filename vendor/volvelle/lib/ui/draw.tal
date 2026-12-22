@@ -1,0 +1,209 @@
+( Volvelle UI Toolkit — drawing primitives: cell fills, hairlines,
+  dotted rules and frames, rounded fills, check mark (HIG 7.7).
+  Shared scratch lives under the draw scope. )
+( SPDX-License-Identifier: EUPL-1.2 )
+( --- Low-Level Drawing, Math & String Helpers --- )
+
+@draw/fill-cell ( col row rows cols color -> )
+	( paints row-count cells of the cell size, cols cells wide, using
+	  the solid tile in the font atlas batched via Screen/auto )
+	;&color-fill-cell STA
+	( w = cols * cell-w; y/x = row/col through the cell metrics )
+	#00 SWP .ui-zp/cell-w LDZ #00 SWP MUL2 ;&w-fill-cell STA2
+	;&rows-fill-cell STA
+	#00 SWP .ui-zp/cell-h LDZ #00 SWP MUL2 .ui-zp/off-y LDZ2 ADD2 ;&y-fill-cell STA2
+	#00 SWP .ui-zp/cell-w LDZ #00 SWP MUL2 ;ui/reg-x* LDA2 ADD2 ;&x-fill-cell STA2
+
+	;font-atlas #05f0 ADD2 .Screen/addr DEO2 ( solid tile )
+	;&rows-fill-cell LDA .ui-zp/cell-h LDZ #03 SFT MUL ;&strips-fill-cell STA
+	;&strips-fill-cell LDA #00 EQU ?&fc-skip
+	&strip-loop
+		;&x-fill-cell LDA2 ;&cur-x-fill-cell STA2
+		&chunk-loop
+			;&cur-x-fill-cell LDA2 .Screen/x DEO2
+			;&y-fill-cell LDA2 .Screen/y DEO2
+			;&x-fill-cell LDA2 ;&w-fill-cell LDA2 ADD2
+			;&cur-x-fill-cell LDA2 SUB2 ( remaining px )
+			DUP2 #0080 LTH2 ?&chunk-rem
+			#f2 .Screen/auto DEO
+			;&color-fill-cell LDA .Screen/sprite DEO
+			;&cur-x-fill-cell LDA2 #0080 ADD2 ;&cur-x-fill-cell STA2
+			POP2
+			!&chunk-loop
+		&chunk-rem
+			DUP2 #0000 EQU2 ?&chunk-done
+			DUP2 #03 SFT2 NIP #01 SUB #40 SFT #02 ORA .Screen/auto DEO
+			;&color-fill-cell LDA .Screen/sprite DEO
+		&chunk-done
+			POP2
+			;&y-fill-cell LDA2 #0008 ADD2 ;&y-fill-cell STA2
+			;&strips-fill-cell LDA #01 SUB DUP ;&strips-fill-cell STA
+			#00 NEQ ?&strip-loop
+	&fc-skip
+JMP2r
+&x-fill-cell $2 &y-fill-cell $2 &w-fill-cell $2 &rows-fill-cell $1 &strips-fill-cell $1 &cur-x-fill-cell $2 &color-fill-cell $1
+
+@draw/px ( x* y* color -- )
+	;&color-draw STA
+	.Screen/y DEO2
+	.Screen/x DEO2
+	;&color-draw LDA .Screen/pixel DEO
+JMP2r
+
+@draw/hline ( x* y* len* color -- )
+	;&color-draw STA
+	;&len-draw STA2
+	.Screen/y DEO2
+	.Screen/x DEO2
+	#01 .Screen/auto DEO ( advance x per pixel )
+	;&len-draw LDA2
+	&loop-hline
+		;&color-draw LDA .Screen/pixel DEO
+		#0001 SUB2 DUP2 #0000 GTH2 ?&loop-hline
+	POP2
+	#00 .Screen/auto DEO
+JMP2r
+
+@draw/vline ( x* y* len* color -- )
+	;&color-draw STA
+	;&len-draw STA2
+	.Screen/y DEO2
+	.Screen/x DEO2
+	#02 .Screen/auto DEO ( advance y per pixel )
+	;&len-draw LDA2
+	&loop-vline
+		;&color-draw LDA .Screen/pixel DEO
+		#0001 SUB2 DUP2 #0000 GTH2 ?&loop-vline
+	POP2
+	#00 .Screen/auto DEO
+JMP2r
+
+@draw/dotline ( x* y* len* color -- )
+	( dotted rule: one pixel on, one off; PalmOS-style field underline )
+	;&color-dot STA
+	;&len-dot STA2
+	;&y-dot STA2
+	;&x-dot STA2
+	&loop-dotline
+		;&len-dot LDA2 #0000 EQU2 ?&done-dotline
+		;&x-dot LDA2 .Screen/x DEO2
+		;&y-dot LDA2 .Screen/y DEO2
+		;&color-dot LDA .Screen/pixel DEO
+		;&x-dot LDA2 #0002 ADD2 ;&x-dot STA2
+		;&len-dot LDA2 #0002 SUB2 ;&len-dot STA2
+		!&loop-dotline
+	&done-dotline
+JMP2r
+
+@draw/dotcol ( x* y* len* color -- )
+	( vertical dotted rule )
+	;&color-dot STA
+	;&len-dot STA2
+	;&y-dot STA2
+	;&x-dot STA2
+	&loop-dotcol
+		;&len-dot LDA2 #0000 EQU2 ?&done-dotcol
+		;&x-dot LDA2 .Screen/x DEO2
+		;&y-dot LDA2 .Screen/y DEO2
+		;&color-dot LDA .Screen/pixel DEO
+		;&y-dot LDA2 #0002 ADD2 ;&y-dot STA2
+		;&len-dot LDA2 #0002 SUB2 ;&len-dot STA2
+		!&loop-dotcol
+	&done-dotcol
+JMP2r
+
+@draw/dotframe ( x* y* w* h* color -- )
+	( dotted rectangle outline for selector-style fields )
+	;&color-draw STA
+	;&h-draw STA2
+	;&w-draw STA2
+	;&y-draw STA2
+	;&x-draw STA2
+	;&x-draw LDA2 ;&y-draw LDA2 ;&w-draw LDA2 ;&color-draw LDA draw/dotline
+	;&x-draw LDA2 ;&y-draw LDA2 ;&h-draw LDA2 #0001 SUB2 ADD2 ;&w-draw LDA2 ;&color-draw LDA draw/dotline
+	;&x-draw LDA2 ;&y-draw LDA2 ;&h-draw LDA2 ;&color-draw LDA draw/dotcol
+	;&x-draw LDA2 ;&w-draw LDA2 #0001 SUB2 ADD2 ;&y-draw LDA2 ;&h-draw LDA2 ;&color-draw LDA draw/dotcol
+JMP2r
+
+@draw/fill-px ( x* y* w* h* color -- )
+	( pixel-unit filled rectangle for chrome that must not touch its cell )
+	;&color-draw STA
+	;&h-draw STA2
+	;&w-draw STA2
+	;&y-draw STA2
+	;&x-draw STA2
+	&loop-fill-px
+		;&h-draw LDA2 #0000 EQU2 ?&done-fill-px
+		;&x-draw LDA2 ;&y-draw LDA2 ;&w-draw LDA2 ;&color-draw LDA draw/hline
+		;&y-draw LDA2 INC2 ;&y-draw STA2
+		;&h-draw LDA2 #0001 SUB2 ;&h-draw STA2
+		!&loop-fill-px
+	&done-fill-px
+JMP2r
+
+@draw/round-px ( x* y* w* h* color -- )
+	( filled rectangle with 2px-radius rounded corners: hig 2.5
+	  soft geometry; skipped corner pixels show the paper through )
+	;&color-draw STA
+	;&h-draw STA2
+	;&w-draw STA2
+	;&y-draw STA2
+	;&x-draw STA2
+	( top row: inset 2 )
+	;&x-draw LDA2 #0002 ADD2 ;&y-draw LDA2 ;&w-draw LDA2 #0004 SUB2 ;&color-draw LDA draw/hline
+	( second row: inset 1, one pixel down )
+	;&x-draw LDA2 #0001 ADD2 ;&y-draw LDA2 #0001 ADD2 ;&w-draw LDA2 #0002 SUB2 ;&color-draw LDA draw/hline
+	( middle rows: full width, one pixel apart )
+	;&y-draw LDA2 #0002 ADD2 ;&y-draw STA2
+	;&h-draw LDA2 #0004 SUB2 ;&mid-n STA2
+	&mid-loop
+		;&mid-n LDA2 #0000 EQU2 ?&mid-done
+		;&x-draw LDA2 ;&y-draw LDA2 ;&w-draw LDA2 ;&color-draw LDA draw/hline
+		;&y-draw LDA2 #0001 ADD2 ;&y-draw STA2
+		;&mid-n LDA2 #0001 SUB2 ;&mid-n STA2
+		!&mid-loop
+	&mid-done
+	( bottom rows: the loop left y one past the last middle row )
+	;&x-draw LDA2 #0001 ADD2 ;&y-draw LDA2 ;&w-draw LDA2 #0002 SUB2 ;&color-draw LDA draw/hline
+	;&x-draw LDA2 #0002 ADD2 ;&y-draw LDA2 #0001 ADD2 ;&w-draw LDA2 #0004 SUB2 ;&color-draw LDA draw/hline
+JMP2r
+&mid-n $2
+
+@draw/frame ( x* y* w* h* color -- )
+	( rounded rectangle outline, radius 2: edges inset 2, one arc pixel per corner )
+	;&color-draw STA
+	;&h-draw STA2
+	;&w-draw STA2
+	;&y-draw STA2
+	;&x-draw STA2
+	( top edge )
+	;&x-draw LDA2 #0002 ADD2 ;&y-draw LDA2 ;&w-draw LDA2 #0004 SUB2 ;&color-draw LDA draw/hline
+	( bottom edge )
+	;&x-draw LDA2 #0002 ADD2 ;&y-draw LDA2 ;&h-draw LDA2 #0001 SUB2 ADD2 ;&w-draw LDA2 #0004 SUB2 ;&color-draw LDA draw/hline
+	( left edge )
+	;&x-draw LDA2 ;&y-draw LDA2 #0002 ADD2 ;&h-draw LDA2 #0004 SUB2 ;&color-draw LDA draw/vline
+	( right edge )
+	;&x-draw LDA2 ;&w-draw LDA2 #0001 SUB2 ADD2 ;&y-draw LDA2 #0002 ADD2 ;&h-draw LDA2 #0004 SUB2 ;&color-draw LDA draw/vline
+	( corner arcs )
+	;&x-draw LDA2 #0001 ADD2 ;&y-draw LDA2 #0001 ADD2 ;&color-draw LDA draw/px
+	;&x-draw LDA2 ;&w-draw LDA2 #0002 SUB2 ADD2 ;&y-draw LDA2 #0001 ADD2 ;&color-draw LDA draw/px
+	;&x-draw LDA2 #0001 ADD2 ;&y-draw LDA2 ;&h-draw LDA2 #0002 SUB2 ADD2 ;&color-draw LDA draw/px
+	;&x-draw LDA2 ;&w-draw LDA2 #0002 SUB2 ADD2 ;&y-draw LDA2 ;&h-draw LDA2 #0002 SUB2 ADD2 ;&color-draw LDA draw/px
+JMP2r
+
+@draw/check ( x* y* color -- )
+	( check mark for a 10px box at x,y )
+	;&color-draw STA
+	;&y-draw STA2
+	;&x-draw STA2
+	;&x-draw LDA2 #0002 ADD2 ;&y-draw LDA2 #0005 ADD2 ;&color-draw LDA draw/px
+	;&x-draw LDA2 #0003 ADD2 ;&y-draw LDA2 #0006 ADD2 ;&color-draw LDA draw/px
+	;&x-draw LDA2 #0004 ADD2 ;&y-draw LDA2 #0007 ADD2 ;&color-draw LDA draw/px
+	;&x-draw LDA2 #0005 ADD2 ;&y-draw LDA2 #0006 ADD2 ;&color-draw LDA draw/px
+	;&x-draw LDA2 #0006 ADD2 ;&y-draw LDA2 #0005 ADD2 ;&color-draw LDA draw/px
+	;&x-draw LDA2 #0007 ADD2 ;&y-draw LDA2 #0004 ADD2 ;&color-draw LDA draw/px
+JMP2r
+
+&color-draw $1 &len-draw $2 &x-draw $2 &y-draw $2 &w-draw $2 &h-draw $2
+&color-dot $1 &len-dot $2 &x-dot $2 &y-dot $2
+

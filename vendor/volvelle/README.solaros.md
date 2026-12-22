@@ -32,6 +32,9 @@ pinned revisions.
   (`launcher.rom`, `status.rom`) assemble from these sources with the stock
   `uxnasm` before the module embeds them; assembly happens on the host,
   never on the device.
+- `lib/`: the shared ROM-side component libraries (`theme.tal`,
+  `ui/`, and the rest), vendored from the monorepo `lib/`. The system
+  ROM sources include them through the `../../lib/` relative include.
 - `fonts/`: the Atkinson and Ceva font sources (`fonts.md` licenses apply).
 - `microflo/`: MicroFlo (`modernize` branch), the host graph runtime for the
   E7 contract, licensed MIT. Runs inside the spool worker.

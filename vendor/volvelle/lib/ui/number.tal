@@ -1,0 +1,33 @@
+( Volvelle UI Toolkit — number widget. clamped integer stepper with scratch entry. )
+( SPDX-License-Identifier: EUPL-1.2 )
+@ui/t-number ( type -- )
+	POP
+	( field: dotted border, mono value, caret when focused )
+	STH2kr #0002 ADD2 LDA #00 SWP ui/col-px
+	;&vrow LDA #00 SWP ui/row-px #0001 ADD2
+	;&w-fit LDA #00 SWP .ui-zp/cell-w LDZ #00 SWP MUL2
+	.ui-zp/widget-h LDZ #00 SWP #0002 SUB2
+	#02
+	draw/dotframe
+	( value, or the in-progress scratch entry while this field is active )
+	;&num-ent-n LDA #00 NEQ
+	.ui-zp/focus* LDZ2 ;&num-ent-w LDA2 EQU2
+	AND ?&t-num-entry
+	STH2kr #0004 ADD2 LDA2 LDA2 num/fmt-dec
+	!&t-num-draw
+	&t-num-entry
+	;&num-ent-v LDA2 num/fmt-dec
+	&t-num-draw
+	DUP2 ;&str-num STA2
+	STH2kr #0002 ADD2 LDA INC ;&vrow LDA ;&w-fit LDA #02 SUB ;&fg LDA
+	draw/text-mono
+	.ui-zp/focus* LDZ2 STH2kr EQU2 #00 EQU ?&done-t-number
+	STH2kr #0002 ADD2 LDA INC #00 SWP ui/col-px
+	;&str-num LDA2 str/len .ui-zp/cell-w LDZ #00 SWP MUL2 ADD2
+	;&vrow LDA #00 SWP ui/row-px #0004 ADD2
+	.ui-zp/widget-h LDZ #06 SUB #00 SWP #01 draw/vline
+	&done-t-number
+	POP2r
+JMP2r
+
+&str-num $2

@@ -1,0 +1,65 @@
+( SPDX-License-Identifier: EUPL-1.2 )
+( manifest.tal - Varvara manifest table helpers. )
+( Ported from the upstream manifest.tal convention: )
+( wiki.xxiivv.com/site/manifest.html, as used by ~rabbits/nebu )
+( )
+( The ROM declares its own vocabulary table: )
+(   @manifest/dat )
+(   _{ =dict/main 02 "e =app/<edit> =dict/edit ... } )
+(   _{ =dict/edit 01 "x =app/<cut> =dict/cut } )
+( A zero byte terminates the table. Categories are named blocks; entries are 6 bytes: )
+( [mod][key][routine u16][label u16]; the label points at a )
+( NUL-terminated display string. Byte layout pinned in docs/hig.md §8.1. )
+( The ROM may include this library anywhere; manifest/wk and manifest/n )
+( are body RAM. )
+
+@manifest/scan ( but key -- fn* )
+	( fast path: no button and no key means no press )
+	ORAk ?&scan-walk
+	POP2 #ffff JMP2r
+&scan-walk
+	( but and key are already the big-endian bk short )
+	;manifest/wk STA2
+	;manifest/dat
+	&scan-cat
+		LDAk ?&scan-entries
+		POP2 #ffff JMP2r
+	&scan-entries
+		( count the 6-byte entries: ( len - 1 ) / 6 )
+		LDAk #01 SUB #06 DIV ;manifest/n STA
+		( p = cat + 3 )
+		DUP2 #0003 ADD2
+		&scan-opt
+			( cat* p* )
+			LDA2k ;manifest/wk LDA2 EQU2 ?&scan-hit
+			#0006 ADD2
+			( count down; when exhausted, p is already the next category )
+			;manifest/n LDA #01 SUB DUP ;manifest/n STA
+			?&scan-opt
+			NIP2 !&scan-cat
+		&scan-hit
+			INC2 INC2 LDA2
+			NIP2 JMP2r
+
+( next category pointer, or 0 past the table )
+@manifest/next ( cat* -- cat* )
+	LDAk ?&next-more
+	POP2 #0000 JMP2r
+&next-more
+	DUP2 LDAk #00 SWP ADD2 INC2 INC2
+	LDAk ?&next-have
+	POP2 #0000 JMP2r
+&next-have
+	NIP2 JMP2r
+
+( number of 6-byte entries in a category )
+@manifest/count ( cat* -- n^ )
+	LDAk #01 SUB #06 DIV #00 SWP NIP2 JMP2r
+
+( pointer to entry i of a category: cat + 3 + i * 6 )
+@manifest/entry ( cat* i* -- entry* )
+	#0006 MUL2 #0003 ADD2 ADD2 JMP2r
+
+( workspace: the compared button/key short and the entry countdown )
+@manifest/wk $2
+@manifest/n $1

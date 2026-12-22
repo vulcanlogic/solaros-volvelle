@@ -1,0 +1,80 @@
+( SPDX-License-Identifier: EUPL-1.2 )
+( Stack-leak bisect for the lib/ui.tal draw primitives: each primitive )
+( runs between tap-mark/tap-check pairs; any net WST drift fails. )
+( Run via the pi-uxn harness: uxn_test lib/ui-bisect.test.tal )
+
+|00 @System &vector $2 &wst $1 &rst $1 &pad $4 &r $2 &g $2 &b $2 &debug $1 &state $1
+|20 @Screen &vector $2 &width $2 &height $2 &auto $1 &pad $1 &x $2 &y $2 &addr $2 &pixel $1 &sprite $1
+|90 @Mouse &vector $2 &x $2 &y $2 &state $1 &pad $3 &scrollx $2 &scrolly $2
+|80 @Controller &vector $2 &button $1 &key $1
+|a0 @File &vector $2 &success $2 &stat $2 &delete $1 &append $1 &name $2 &length $2 &read $2 &write $2
+|d0 @AgentTest &plan $2 &assert $1 &mark $1 &check $1 &msg $2 &snap $2 &len $2 &done $1
+|0050 @ui-zp
+	&form* $2 ( Active widget descriptor table pointer )
+	&focus* $2 ( Currently focused 12-byte widget descriptor )
+	&title* $2 ( Top bar title string )
+	&hints* $2 ( Bottom bar hint string )
+	&toast* $2 ( Transient toast message pointer, 0 = none )
+	&toast-ttl $1 ( Remaining frames for toast )
+	&dirty $1 ( Bit 0: full/chrome redraw, Bit 1: focus/widget redraw )
+	&scroll-y $2 ( Vertical scroll offset in pixels )
+	&off-x $2 ( Viewport horizontal centering offset )
+	&off-y $2 ( Viewport vertical centering offset )
+	&ptr-down $1 ( Pointer active flag )
+	&ptr-hold $1 ( Frames held without exceeding slop )
+	&ptr-drag $1 ( 1 = gesture locked to vertical scroll )
+	&down-x* $2 ( Pointer down X )
+	&down-y* $2 ( Pointer down Y )
+	&last-y* $2 ( Previous frame Y for scroll delta )
+	&ctx-open $1 ( 1 = bottom contextual action bar active )
+	&font-scale $1 ( Active font zoom step: 0 compact 8x8, 1 standard 8x16, 2 large 16x24 )
+	&cell-w $1 ( Active cell width in px: 8 / 8 / 16 )
+	&cell-h $1 ( Active cell height in px: 8 / 16 / 24 )
+	&widget-h $1 ( Interactive band height: cell-h, doubled at compact )
+	&inter $1 ( Grid rows per interactive band: 2 at compact, else 1 )
+
+( the theme module's state registers: theme/polar, theme/user-pol,
+  theme/user — declared by the consumer, see lib/theme.tal )
+
+
+|0100
+	;tap-init JSR2
+	#0007 ;tap-plan JSR2
+
+	#0000 ;title ;hints ;ui/init JSR2
+
+	( primitives at standard scale )
+	;tap-mark JSR2
+	#0140 ui/rows-of POP2
+	#00 ;tap-check JSR2
+	;tap-mark JSR2
+	#0140 ui/cols-of POP2
+	#00 ;tap-check JSR2
+	;tap-mark JSR2
+	#0140 #0008 ui/div16 POP2
+	#00 ;tap-check JSR2
+	;tap-mark JSR2
+	#03 #10 ui/col-px POP2
+	#00 ;tap-check JSR2
+	;tap-mark JSR2
+	#05 #20 ui/row-px POP2
+	#00 ;tap-check JSR2
+
+	( drawing: header fill + text + list-ish fill, on a 320x240 screen )
+	;tap-mark JSR2
+	#00 #00 #01 #28 #01 draw/fill-cell
+	#00 ;tap-check JSR2
+	;tap-mark JSR2
+	;str-sample #01 #00 #26 #00 draw/text-clip
+	#00 ;tap-check JSR2
+
+	;tap-done JSR2
+BRK
+
+@title "B 00
+@on-save ( -- ) JMP2r
+@hints "h 00
+@str-sample "Sample 20 "text 00
+
+~tap.tal
+~ui/all.tal

@@ -1,0 +1,223 @@
+( Volvelle UI Toolkit — master/detail split container.
+  HIG §2 Large tier: both panes lay out side by side
+  with a hairline divider and one unified focus ring; below it the
+  panes stack as single-pane navigation with an automatic back title
+  and Esc to return. Single-form ROMs are unaffected: every region
+  helper defaults to the full viewport.
+  The split record lives in application RAM:
+    +00 master*  2B  master pane descriptor table
+    +02 detail*  2B  detail pane descriptor table
+    +04 S        1B  split column (master pane width in cells)
+    +05 pane     1B  active pane in compact mode: 00 master, 01 detail
+    +06 title*   2B  compact detail title (0000 renders "< Back") )
+( SPDX-License-Identifier: EUPL-1.2 )
+
+@ui/split ( rec* -> )
+	( register a split record and lay out its master pane )
+	;ui/split-rec* STA2
+	ui/split-reflow
+	#03 ui/mark-dirty
+JMP2r
+
+@ui/split-open ( -> )
+	( to the detail pane: compact swaps the viewport, wide moves focus )
+	;ui/split-rec* LDA2 #0000 EQU2 ?&so-done
+	#01 ;ui/split-rec* LDA2 #0005 ADD2 STA
+	;ui/is-wide LDA #00 NEQ ?&so-wide
+	;ui/split-rec* LDA2 INC2 INC2 LDA2 DUP2 .ui-zp/form* STZ2 ui/focus-first-in
+	#03 ui/mark-dirty
+	JMP2r
+	&so-wide
+	;ui/split-rec* LDA2 INC2 INC2 LDA2 ui/focus-first-in
+	#02 ui/mark-dirty
+	&so-done
+JMP2r
+
+@ui/split-back ( -> )
+	( back to the master pane )
+	;ui/split-rec* LDA2 #0000 EQU2 ?&sb-done
+	#00 ;ui/split-rec* LDA2 #0005 ADD2 STA
+	;ui/is-wide LDA #00 NEQ ?&sb-wide
+	;ui/split-rec* LDA2 LDA2 DUP2 .ui-zp/form* STZ2 ui/focus-first-in
+	#03 ui/mark-dirty
+	JMP2r
+	&sb-wide
+	;ui/split-rec* LDA2 LDA2 ui/focus-first-in
+	#02 ui/mark-dirty
+	&sb-done
+JMP2r
+
+@ui/split-reflow ( -> )
+	( re-derive form* for the current tier: called by ui/calc-viewport
+	  on every viewport or scale change, and by ui/split on register )
+	;ui/split-rec* LDA2 #0000 EQU2 ?&srf-done2
+	( an open slip owns form*: reflow resumes after it closes )
+	;ui/slip-rec* LDA2 #0000 NEQ2 ?&srf-done2
+	;ui/is-wide LDA #00 NEQ ?&srf-wide
+	( compact: form* follows the active pane )
+	;ui/split-rec* LDA2 #0005 ADD2 LDA #00 EQU ?&srf-master
+	;ui/split-rec* LDA2 INC2 INC2 LDA2 .ui-zp/form* STZ2
+	!&srf-focus
+	&srf-master
+	;ui/split-rec* LDA2 LDA2 .ui-zp/form* STZ2
+	&srf-focus
+	ui/focus-first
+	JMP2r
+	&srf-wide
+	( wide: both panes visible; form* parks on master for kv walks )
+	;ui/split-rec* LDA2 LDA2 .ui-zp/form* STZ2
+	;ui/split-rec* LDA2 LDA2 ui/focus-first-in
+	&srf-done2
+	&srf-done
+JMP2r
+
+@ui/focus-tables ( -- t0* t1* )
+	( the tables a focus walk spans in order; t1 = 0000 for a single form )
+	;ui/slip-rec* LDA2 #0000 NEQ2 ?&ft-single
+	;ui/split-rec* LDA2 #0000 EQU2 ?&ft-single
+	;ui/is-wide LDA #00 EQU ?&ft-single
+	;ui/split-rec* LDA2 LDA2
+	;ui/split-rec* LDA2 INC2 INC2 LDA2
+	JMP2r
+	&ft-single
+	.ui-zp/form* LDZ2
+	#0000
+JMP2r
+
+@ui/reg-full ( -> )
+	( region: the whole viewport — the single-form default )
+	.ui-zp/off-x LDZ2 ;ui/reg-x* STA2
+	.Screen/width DEI2 ui/cols-of NIP ;ui/reg-cols STA
+JMP2r
+
+@ui/split-reg-master ( -- master* )
+	( region: columns 0..S-1, then the master table )
+	.ui-zp/off-x LDZ2 ;ui/reg-x* STA2
+	;ui/split-rec* LDA2 #0004 ADD2 LDA ;ui/reg-cols STA
+	;ui/split-rec* LDA2 LDA2
+JMP2r
+
+@ui/split-reg-detail ( -- detail* )
+	( region: columns S..end, then the detail table )
+	.ui-zp/off-x LDZ2 ;ui/split-rec* LDA2 #0004 ADD2 LDA #00 SWP .ui-zp/cell-w LDZ #00 SWP MUL2 ADD2 ;ui/reg-x* STA2
+	.Screen/width DEI2 ui/cols-of NIP ;ui/split-rec* LDA2 #0004 ADD2 LDA SUB ;ui/reg-cols STA
+	;ui/split-rec* LDA2 INC2 INC2 LDA2
+JMP2r
+
+@ui/split-divider ( -> )
+	( vertical hairline at the pane boundary: master ends at column S )
+	;ui/split-rec* LDA2 #0004 ADD2 LDA #00 SWP .ui-zp/cell-w LDZ #00 SWP MUL2
+	.ui-zp/off-x LDZ2 ADD2 #0001 SUB2
+	.ui-zp/off-y LDZ2
+	.Screen/height DEI2 .ui-zp/off-y LDZ2 SUB2
+	#02 draw/vline
+JMP2r
+
+@ui/split-hit-reg ( -- table* )
+	( pane selection for a tap: a wide split routes by pointer x
+	  against the pane boundary and sets the region for the column math )
+	( an open slip owns the region and the walked form )
+	;ui/slip-rec* LDA2 #0000 NEQ2 ?&shr-slip
+	;ui/split-rec* LDA2 #0000 EQU2 ?&shr-single
+	;ui/is-wide LDA #00 EQU ?&shr-single
+	;ui/split-rec* LDA2 #0004 ADD2 LDA #00 SWP .ui-zp/cell-w LDZ #00 SWP MUL2 .ui-zp/off-x LDZ2 ADD2
+	.Mouse/x DEI2 GTH2 ?&shr-master
+	ui/split-reg-detail
+	JMP2r
+	&shr-master
+	ui/split-reg-master
+	JMP2r
+	&shr-single
+	ui/reg-full
+	.ui-zp/form* LDZ2
+JMP2r
+	&shr-slip
+	.ui-zp/form* LDZ2
+JMP2r
+
+@ui/reg-for-focus ( -> )
+	( region context for a single-widget redraw: the focused pane's )
+	;ui/split-rec* LDA2 #0000 EQU2 ?&rf-full
+	;ui/is-wide LDA #00 EQU ?&rf-full
+	ui/in-detail ?&rf-detail
+	ui/split-reg-master POP2
+	JMP2r
+	&rf-detail
+	ui/split-reg-detail POP2
+	JMP2r
+	&rf-full
+	ui/reg-full
+JMP2r
+
+@ui/in-detail ( -- flag )
+	( 01 when the focused descriptor lives in the detail table )
+	;ui/slip-rec* LDA2 #0000 NEQ2 ?&id-no
+	;ui/split-rec* LDA2 #0000 EQU2 ?&id-no
+	;ui/is-wide LDA #00 EQU ?&id-no
+	;ui/split-rec* LDA2 INC2 INC2 LDA2
+	&id-loop
+		LDAk #00 EQU ?&id-no2
+		DUP2 .ui-zp/focus* LDZ2 EQU2 ?&id-yes
+		#000c ADD2 !&id-loop
+	&id-yes
+	POP2 #01
+	JMP2r
+	&id-no2
+	POP2
+	&id-no
+	#00
+JMP2r
+
+@ui/split-esc ( -> )
+	( Esc: back out of a compact detail pane, or from the wide detail
+	  pane's focus; otherwise the key bubbles to the ROM )
+	;ui/split-rec* LDA2 #0000 EQU2 ?&se-done
+	;ui/is-wide LDA #00 NEQ ?&se-wide
+	;ui/split-rec* LDA2 #0005 ADD2 LDA #00 EQU ?&se-done
+	ui/split-back
+	&se-done
+JMP2r
+	&se-wide
+	ui/in-detail ?&se-back
+	JMP2r
+	&se-back
+	ui/split-back
+JMP2r
+
+@ui/split-backtitle ( -- flag )
+	( compact split detail: compose and draw the automatic back title )
+	;ui/slip-rec* LDA2 #0000 NEQ2 ?&bt-no
+	;ui/split-rec* LDA2 #0000 EQU2 ?&bt-no
+	;ui/is-wide LDA #00 NEQ ?&bt-no
+	;ui/split-rec* LDA2 #0005 ADD2 LDA #01 EQU ?&bt-draw
+	!&bt-no
+	&bt-draw
+	;split-back-buf ;&bt-p STA2
+	#3c ;&bt-p LDA2 STA
+	;&bt-p LDA2 INC2 ;&bt-p STA2
+	#20 ;&bt-p LDA2 STA
+	;&bt-p LDA2 INC2 ;&bt-p STA2
+	( the pane's title, or plain "Back" when untitled )
+	;ui/split-rec* LDA2 #0006 ADD2 LDA2 DUP2 #0000 EQU2 ?&bt-def
+	!&bt-copy
+	&bt-def
+	POP2 ;split-back-word
+	&bt-copy
+		LDAk DUP #00 EQU ?&bt-term
+		;&bt-p LDA2 STA
+		;&bt-p LDA2 INC2 ;&bt-p STA2
+		INC2 !&bt-copy
+	&bt-term
+	POP
+	POP2
+	#00 ;&bt-p LDA2 STA
+	;split-back-buf #01 #00 .Screen/width DEI2 ui/cols-of NIP #02 SUB #01 draw/text-clip
+	#01
+	JMP2r
+	&bt-no
+	#00
+JMP2r
+&bt-p $2
+
+@split-back-word "Back 00
+@split-back-buf $18

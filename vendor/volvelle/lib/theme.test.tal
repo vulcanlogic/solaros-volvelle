@@ -1,0 +1,118 @@
+( SPDX-License-Identifier: EUPL-1.2 )
+( Tap test for lib/theme.tal: HIG day fallback when no .theme exists, )
+( user theme loading, dark/light side classification, Alt+I side )
+( ownership, and short-file rejection. )
+( Run via the pi-uxn harness with an empty sandbox: the test writes )
+( and deletes .theme itself. uxn_test lib/theme.test.tal )
+
+|00 @System &vector $2 &expansion $2 &wst $1 &rst $1 &meta $2 &r $2 &g $2 &b $2 &debug $1 &state $1
+|10 @Console &vector $2 &read $1 &pad $4 &write $1
+|20 @Screen &vector $2 &width $2 &height $2 &auto $1 &pad $1 &x $2 &y $2 &addr $2 &pixel $1 &sprite $1
+|a0 @File &vector $2 &success $2 &stat $2 &delete $1 &append $1 &name $2 &length $2 &read $2 &write $2
+|d0 @AgentTest &plan $2 &assert $1 &mark $1 &check $1 &msg $2 &snap $2 &len $2 &done $1
+
+( the theme module's state registers: theme/polar, theme/user-pol,
+  theme/user — declared by the consumer, see lib/theme.tal )
+@theme &polar $1 &user-pol $1 &user $6
+
+|0100
+	;tap-init JSR2
+	#0018 ;tap-plan JSR2
+
+	( clean slate: no .theme in the sandbox root )
+	;theme-path .File/name DEO2
+	#01 .File/delete DEO
+
+	( 1. no file: HIG day defaults, no side owned )
+	theme/load
+	.System/r DEI2 #f0a4 ;s-dayr ;tap-is JSR2
+	.System/g DEI2 #f0a4 ;s-dayg ;tap-is JSR2
+	.System/b DEI2 #f0a4 ;s-dayb ;tap-is JSR2
+	;theme/polar LDA #00 SWP #0000 ;s-polday ;tap-is JSR2
+	;theme/user-pol LDA #00 SWP #00ff ;s-nouser ;tap-is JSR2
+
+	( 2. flip lands on HIG night, and back )
+	theme/flip
+	.System/r DEI2 #0f5c ;s-nightr ;tap-is JSR2
+	;theme/polar LDA #00 SWP #0001 ;s-polnight ;tap-is JSR2
+	theme/flip
+	.System/r DEI2 #f0a4 ;s-dayback ;tap-is JSR2
+
+	( 3. a dark user theme (TokyoNight-ish) loads and owns Night )
+	;theme-path .File/name DEO2
+	#0006 .File/length DEO2
+	;dark-theme .File/write DEO2
+	theme/load
+	.System/r DEI2 #2b57 ;s-darkr ;tap-is JSR2
+	.System/g DEI2 #2c6a ;s-darkg ;tap-is JSR2
+	.System/b DEI2 #3e8f ;s-darkb ;tap-is JSR2
+	;theme/polar LDA #00 SWP #0001 ;s-darknight ;tap-is JSR2
+	;theme/user-pol LDA #00 SWP #0001 ;s-darkown ;tap-is JSR2
+
+	( 4. Alt+I: the user theme owns Night, so Day is the HIG built-in )
+	theme/flip
+	.System/r DEI2 #f0a4 ;s-flipday ;tap-is JSR2
+	;theme/polar LDA #00 SWP #0000 ;s-flippol ;tap-is JSR2
+	theme/flip
+	.System/r DEI2 #2b57 ;s-backuser ;tap-is JSR2
+
+	( 5. a short file is rejected like an absent one )
+	;theme-path .File/name DEO2
+	#0003 .File/length DEO2
+	;dark-theme .File/write DEO2
+	theme/load
+	.System/r DEI2 #f0a4 ;s-shortr ;tap-is JSR2
+	;theme/user-pol LDA #00 SWP #00ff ;s-shortown ;tap-is JSR2
+
+	( 6. a light user theme owns Day; Night falls back to the built-in )
+	;theme-path .File/name DEO2
+	#0006 .File/length DEO2
+	;light-theme .File/write DEO2
+	theme/load
+	.System/r DEI2 #e323 ;s-lightr ;tap-is JSR2
+	;theme/user-pol LDA #00 SWP #0000 ;s-lightown ;tap-is JSR2
+	theme/flip
+	.System/r DEI2 #0f5c ;s-lightnight ;tap-is JSR2
+	theme/flip
+	.System/r DEI2 #e323 ;s-lightback ;tap-is JSR2
+
+	( 7. deleting restores pure built-ins on both sides )
+	;theme-path .File/name DEO2
+	#01 .File/delete DEO
+	theme/load
+	.System/r DEI2 #f0a4 ;s-delr ;tap-is JSR2
+	theme/flip
+	.System/r DEI2 #0f5c ;s-deln ;tap-is JSR2
+
+	tap-done
+BRK
+
+@dark-theme 2b 57 2c 6a 3e 8f
+@light-theme e3 23 d2 87 f3 74
+@s-dayr "day-r 00
+@s-dayg "day-g 00
+@s-dayb "day-b 00
+@s-polday "polar-day 00
+@s-nouser "no-user 00
+@s-nightr "night-r 00
+@s-polnight "polar-night 00
+@s-dayback "day-back 00
+@s-darkr "dark-r 00
+@s-darkg "dark-g 00
+@s-darkb "dark-b 00
+@s-darknight "dark-night 00
+@s-darkown "dark-own 00
+@s-flipday "flip-day 00
+@s-flippol "flip-pol 00
+@s-backuser "back-user 00
+@s-shortr "short-r 00
+@s-shortown "short-own 00
+@s-lightr "light-r 00
+@s-lightown "light-own 00
+@s-lightnight "light-night 00
+@s-lightback "light-back 00
+@s-delr "del-r 00
+@s-deln "del-night 00
+
+~tap.tal
+~theme.tal

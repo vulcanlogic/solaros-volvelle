@@ -1,0 +1,332 @@
+( SPDX-License-Identifier: EUPL-1.2 )
+( menubar.tal - bottom-bar menu over a manifest table. )
+( )
+( Renders the active manifest category (docs/hig.md §7 item 8) on the )
+( last cell row of the viewport: verb words at one cell pitch, following )
+( the HIG §4.2 font zoom steps. Dispatched by Alt+<letter>, by softkey )
+( taps - Controller/key #f1-#f3, positional - or by tapping a word. )
+( The ROM provides @manifest/dat and the mono atlases per zoom step: )
+(   @font-atlas-mono-8 8x8, @font-atlas-mono 8x16, and 16x24 half-major )
+(   @font-atlas-mono-16 - see lib/manifest.tal and fonts/volvelle-fonts.tal )
+( and calls from its own code: menubar/resize - w* h* on boot and resize; )
+(   menubar/set-scale - zoom step 0/1/2; menubar/init once at boot; )
+(   menubar/set-cat - cat* when the view changes; menubar/layout computes )
+(   word hit ranges without Screen access; menubar/draw renders the bar; )
+( Dispatch calls the manifest entry's own routine, so actions are plain )
+( ( -> ) labels in the ROM. menubar/key returns 0 for keys it does not )
+( consume so the ROM can handle everything else. Editing the visible )
+( arrangement - Acme-style, persisted per view - is planned. Words )
+( render in the ink blend #01 by default; a ROM that gives the bar a )
+( dark chrome fill stores #00 into menubar/blend for light-on-dark. )
+
+@menubar/cat $2
+@menubar/w $2
+@menubar/h $2
+@menubar/y0 $2
+@menubar/scale $1
+@menubar/atlas $2
+@menubar/cw $1
+@menubar/ch $1
+@menubar/count $1
+@menubar/blend $1
+@menubar/vis-n $1
+@menubar/vis $10
+@menubar/x0 $10
+@menubar/x1 $10
+@menubar/dx $2
+@menubar/di $1
+@menubar/idx $1
+@menubar/lp $2
+@menubar/wd $2
+@menubar/ex $2
+@menubar/gi $2
+@menubar/gk $1
+@menubar/kk $1
+@menubar/prev $1
+
+@menubar/init ( -- )
+	#0000 ;menubar/cat STA2
+	#00 ;menubar/vis-n STA
+	#00 ;menubar/prev STA
+	#01 ;menubar/blend STA
+	#01 menubar/set-scale
+	JMP2r
+
+@menubar/resize ( w* h* -- )
+	;menubar/h STA2
+	;menubar/w STA2
+	JMP2r
+
+@menubar/set-scale ( step^ -- )
+	DUP #02 GTH ?&ss-def
+	;menubar/scale STA
+	!&ss-go
+	&ss-def
+	POP #01 ;menubar/scale STA
+	&ss-go
+	;menubar/scale LDA
+	DUP #00 NEQ ?&ss-not0
+	POP
+	;font-atlas-mono-8 ;menubar/atlas STA2
+	#08 ;menubar/cw STA
+	#08 ;menubar/ch STA
+	JMP2r
+	&ss-not0
+		DUP #01 NEQ ?&ss-not1
+		POP
+		;font-atlas-mono ;menubar/atlas STA2
+		#08 ;menubar/cw STA
+		#10 ;menubar/ch STA
+		JMP2r
+		&ss-not1
+			POP
+			;font-atlas-mono-16 ;menubar/atlas STA2
+			#10 ;menubar/cw STA
+			#18 ;menubar/ch STA
+			JMP2r
+
+@menubar/set-cat ( cat* -- )
+	;menubar/cat STA2
+	;menubar/cat LDA2 manifest/count NIP
+	DUP ;menubar/count STA
+	( visible = min of count and 8 )
+	DUP #08 LTH ?&sc-vis
+	POP #08
+	&sc-vis
+	;menubar/vis-n STA
+	#00 ;menubar/di STA
+	&sc-loop
+		;menubar/di LDA ;menubar/vis-n LDA LTH ?&sc-body
+		JMP2r
+	&sc-body
+		( vis[di] = di: value first, address last for STA )
+		;menubar/di LDA
+		;menubar/di LDA #00 SWP ;menubar/vis ADD2
+		STA
+		;menubar/di LDA INC ;menubar/di STA
+		!&sc-loop
+
+@menubar/layout ( -- )
+	#0008 ;menubar/dx STA2
+	( zero every hit range first: words dropped for width keep no
+	  stale region from a previous layout )
+	#00 ;menubar/di STA
+	&lay-zero
+		;menubar/di LDA ;menubar/vis-n LDA LTH ?&lay-zero-body
+		!&lay-go
+		&lay-zero-body
+			#0000 ;menubar/di LDA #00 SWP #10 SFT2 ;menubar/x0 ADD2 STA2
+			#0000 ;menubar/di LDA #00 SWP #10 SFT2 ;menubar/x1 ADD2 STA2
+			;menubar/di LDA INC ;menubar/di STA
+			!&lay-zero
+	&lay-go
+	#00 ;menubar/di STA
+	&lay-loop
+		;menubar/di LDA ;menubar/vis-n LDA LTH ?&lay-body
+		JMP2r
+	&lay-body
+		( idx = vis[di] ; label = entry + 4 )
+		;menubar/di LDA #00 SWP ;menubar/vis ADD2 LDA
+		;menubar/idx STA
+		;menubar/cat LDA2 ;menubar/idx LDA #00 SWP manifest/entry
+		INC2 INC2 INC2 INC2 LDA2
+		;menubar/lp STA2
+		( width = strlen * cell width ; endx = dx + width )
+		;menubar/lp LDA2 menubar/strlen
+		#00 SWP ;menubar/cw LDA #00 SWP MUL2
+		;menubar/wd STA2
+		;menubar/dx LDA2 ;menubar/wd LDA2 ADD2
+		;menubar/ex STA2
+		( fits? ex <= w - 8 ; stop laying out further words )
+		;menubar/ex LDA2 ;menubar/w LDA2 #0008 SUB2
+		GTH2 ?&lay-done
+		( x0[di] = dx ; x1[di] = ex )
+		;menubar/di LDA #00 SWP #10 SFT2
+		;menubar/x0 ADD2 ;menubar/dx LDA2 SWP2 STA2
+		;menubar/di LDA #00 SWP #10 SFT2
+		;menubar/x1 ADD2 ;menubar/ex LDA2 SWP2 STA2
+		( dx = ex + cell width )
+		;menubar/ex LDA2 ;menubar/cw LDA #00 SWP ADD2 ;menubar/dx STA2
+		;menubar/di LDA INC ;menubar/di STA
+		!&lay-loop
+	&lay-done
+	JMP2r
+
+@menubar/draw ( -- )
+	;menubar/cat LDA2 ORAk ?&draw-go
+	POP2 JMP2r
+&draw-go
+	;menubar/h LDA2 ;menubar/ch LDA #00 SWP LTH2 ?&draw-done
+	;menubar/h LDA2 ;menubar/ch LDA #00 SWP SUB2 ;menubar/y0 STA2
+	#00 .Screen/auto DEO
+	menubar/layout
+	#00 ;menubar/di STA
+	&draw-loop
+		;menubar/di LDA ;menubar/vis-n LDA LTH ?&draw-body
+		JMP2r
+	&draw-body
+		;menubar/di LDA #00 SWP ;menubar/vis ADD2 LDA
+		;menubar/idx STA
+		;menubar/cat LDA2 ;menubar/idx LDA #00 SWP manifest/entry
+		INC2 INC2 INC2 INC2 LDA2
+		;menubar/di LDA #00 SWP #10 SFT2 ;menubar/x0 ADD2 LDA2
+		menubar/draw-str POP2
+		;menubar/di LDA INC ;menubar/di STA
+		!&draw-loop
+	&draw-done
+	JMP2r
+
+@menubar/hit ( x* y* -- i* )
+	;menubar/h LDA2 ;menubar/ch LDA #00 SWP SUB2
+	LTH2 ?&hit-miss
+	#00 ;menubar/di STA
+	&hit-loop
+		;menubar/di LDA ;menubar/vis-n LDA LTH ?&hit-body
+		POP2 LIT2 ffff JMP2r
+	&hit-body
+		( x < x0 ? next ; x < x1 ? hit ; else next )
+		;menubar/di LDA #00 SWP #10 SFT2 ;menubar/x0 ADD2 LDA2
+		OVR2 GTH2 ?&hit-next
+		;menubar/di LDA #00 SWP #10 SFT2 ;menubar/x1 ADD2 LDA2
+		OVR2 GTH2 ?&hit-yes
+		!&hit-next
+	&hit-yes
+		POP2 ;menubar/di LDA #00 SWP JMP2r
+	&hit-next
+		;menubar/di LDA INC ;menubar/di STA
+		!&hit-loop
+	&hit-miss
+		POP2 LIT2 ffff JMP2r
+
+@menubar/dispatch ( i^ -- )
+	#00 SWP ;menubar/cat LDA2 SWP2
+	manifest/entry
+	INC2 INC2 LDA2
+	JSR2
+	JMP2r
+
+@menubar/key ( but^ key^ -- consumed^ )
+	( softkeys #f1-#f3: positional, button must be 00 )
+	OVR #00 NEQ ?&key-alt
+	DUP #f1 LTH ?&key-no
+	DUP #f3 GTH ?&key-no
+	#f1 SUB
+	DUP ;menubar/vis-n LDA LTH ?&key-slot
+	POP #00 JMP2r
+	&key-slot
+		menubar/dispatch
+		#01 JMP2r
+	( Alt + letter: scan the visible entries for a strict Alt binding )
+	&key-alt
+		OVR #02 NEQ ?&key-no
+		DUP #20 LTH ?&key-no
+		DUP #7e GTH ?&key-no
+		NIP
+		;menubar/kk STA
+		#00 ;menubar/di STA
+		&key-loop
+			;menubar/di LDA ;menubar/vis-n LDA LTH ?&key-body
+			#00 JMP2r
+		&key-body
+			;menubar/cat LDA2 ;menubar/di LDA #00 SWP ;menubar/vis ADD2 LDA #00 SWP manifest/entry
+			LDAk #02 NEQ ?&key-next
+			INC2 LDA ;menubar/kk LDA NEQ ?&key-next
+			;menubar/di LDA menubar/dispatch
+			#01 JMP2r
+		&key-next
+			;menubar/di LDA INC ;menubar/di STA
+			!&key-loop
+	&key-no
+		POP2 #00 JMP2r
+
+@menubar/on-key ( -- consumed^ )
+	.Controller/button DEI
+	.Controller/key DEI
+	menubar/key
+	JMP2r
+
+@menubar/on-pointer ( -- )
+	;menubar/prev LDA
+	.Mouse/state DEI
+	DUP ;menubar/prev STA
+	( tap = old state non-zero and new state zero )
+	SWP #00 EQU SWP #00 NEQ AND ?&ptr-tap
+	JMP2r
+	&ptr-tap
+		.Mouse/x DEI2 .Mouse/y DEI2
+		menubar/hit
+		DUP2 LIT2 ffff NEQ2 ?&ptr-act
+		JMP2r
+	&ptr-act
+		menubar/dispatch
+		JMP2r
+
+( draw one glyph of the current scale at ( dx, y0 ) )
+@menubar/glyph ( c^ -- )
+	#20 SUB #00 SWP ;menubar/gi STA2
+	;menubar/scale LDA
+	DUP #00 NEQ ?&g-not0
+	POP
+	( 8x8: one tile, stride 8 )
+	;menubar/gi LDA2 #30 SFT2 ;menubar/atlas LDA2 ADD2 .Screen/addr DEO2
+	;menubar/dx LDA2 .Screen/x DEO2
+	;menubar/y0 LDA2 .Screen/y DEO2
+	;menubar/blend LDA .Screen/sprite DEO
+	JMP2r
+	&g-not0
+		DUP #01 NEQ ?&g-not1
+		POP
+		( 8x16: two stacked tiles, stride 16 )
+		;menubar/gi LDA2 #40 SFT2 ;menubar/atlas LDA2 ADD2 .Screen/addr DEO2
+		;menubar/dx LDA2 .Screen/x DEO2
+		;menubar/y0 LDA2 .Screen/y DEO2
+		;menubar/blend LDA .Screen/sprite DEO
+		( second tile computed from gi: hosts need not implement addr read-back )
+		;menubar/gi LDA2 #40 SFT2 #0008 ADD2 ;menubar/atlas LDA2 ADD2 .Screen/addr DEO2
+		;menubar/y0 LDA2 #0008 ADD2 .Screen/y DEO2
+		;menubar/blend LDA .Screen/sprite DEO
+		JMP2r
+		&g-not1
+			POP
+			( 16x24 half-major: left column block of 24 bytes, then right )
+			#00 ;menubar/gk STA
+			&g2-loop
+				( left tile k: addr = gi*48 + 8*k ; right: +24 + 8*k, x + 8 )
+				;menubar/gk LDA #00 SWP #0008 MUL2
+				;menubar/gi LDA2 #0030 MUL2 ADD2 ;menubar/atlas LDA2 ADD2 .Screen/addr DEO2
+				;menubar/dx LDA2 .Screen/x DEO2
+				;menubar/y0 LDA2 ;menubar/gk LDA #00 SWP #0008 MUL2 ADD2 .Screen/y DEO2
+				;menubar/blend LDA .Screen/sprite DEO
+				;menubar/gk LDA #00 SWP #0008 MUL2
+				;menubar/gi LDA2 #0030 MUL2 ADD2 ;menubar/atlas LDA2 ADD2 #0018 ADD2 .Screen/addr DEO2
+				;menubar/dx LDA2 #0008 ADD2 .Screen/x DEO2
+				;menubar/blend LDA .Screen/sprite DEO
+				;menubar/gk LDA INC ;menubar/gk STA
+				;menubar/gk LDA #03 LTH ?&g2-loop
+			JMP2r
+
+@menubar/draw-str ( str* x* -- x* )
+	;menubar/dx STA2
+	&ds-loop
+		LDAk ?&ds-char
+		POP2 ;menubar/dx LDA2 JMP2r
+	&ds-char
+		LDAk #20 SUB #5f LTH ?&ds-glyph
+		( unprintable: advance as a space )
+		;menubar/dx LDA2k ;menubar/cw LDA #00 SWP ADD2 SWP2 STA2
+		!&ds-next
+	&ds-glyph
+		LDAk menubar/glyph
+		;menubar/dx LDA2k ;menubar/cw LDA #00 SWP ADD2 SWP2 STA2
+	&ds-next
+		INC2 !&ds-loop
+
+@menubar/strlen ( str* -- n^ )
+	#00 STH
+	&st-loop
+		LDAk #00 EQU ?&st-done
+		STHr INC STH
+		INC2 !&st-loop
+	&st-done
+	POP2
+	STHr JMP2r

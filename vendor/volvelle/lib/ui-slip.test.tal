@@ -1,0 +1,162 @@
+( SPDX-License-Identifier: EUPL-1.2 )
+( Modal slip invariant test for lib/ui: state save/restore around an
+  open slip, Esc routing, focus containment in the card, clean ticks
+  while open, close no-ops, and geometry invalidation closing it.
+  Run via the pi-uxn harness: uxn_test lib/ui-slip.test.tal )
+
+|00 @System &vector $2 &wst $1 &rst $1 &pad $4 &r $2 &g $2 &b $2 &debug $1 &state $1
+|20 @Screen &vector $2 &width $2 &height $2 &auto $1 &pad $1 &x $2 &y $2 &addr $2 &pixel $1 &sprite $1
+|90 @Mouse &vector $2 &x $2 &y $2 &state $1 &pad $3 &scrollx $2 &scrolly $2
+|80 @Controller &vector $2 &button $1 &key $1
+|a0 @File &vector $2 &success $2 &stat $2 &delete $1 &append $1 &name $2 &length $2 &read $2 &write $2
+|d0 @AgentTest &plan $2 &assert $1 &mark $1 &check $1 &msg $2 &snap $2 &len $2 &done $1
+
+|0050 @ui-zp
+	&form* $2
+	&focus* $2
+	&title* $2
+	&hints* $2
+	&toast* $2
+	&toast-ttl $1
+	&dirty $1
+	&scroll-y $2
+	&off-x $2
+	&off-y $2
+	&ptr-down $1
+	&ptr-hold $1
+	&ptr-drag $1
+	&down-x* $2
+	&down-y* $2
+	&last-y* $2
+	&ctx-open $1
+	&font-scale $1
+	&cell-w $1
+	&cell-h $1
+	&widget-h $1
+	&inter $1
+
+|0100
+	;tap-init JSR2
+	#0011 ;tap-plan JSR2
+
+	;form-main ;title ;hints ui/init
+	#01 ui/set-scale
+	#0140 .Screen/width DEO2
+	#00f0 .Screen/height DEO2
+	#01 ui/set-scale
+	;w-open ui/focus
+	#03 ui/mark-dirty ui/tick
+	.ui-zp/dirty LDZ #00 EQU ;s-clean0 tap-ok
+	;form-main .ui-zp/form* LDZ2 ;s-form0 tap-is
+
+	( esc with no slip open: not consumed, nothing changes )
+	;tap-mark JSR2
+	#1b .Controller/key DEO ui/on-key
+	#00 ;tap-check JSR2
+	;form-main .ui-zp/form* LDZ2 ;s-form-stays tap-is
+
+	( open the slip: form* moves to the slip table, focus lands inside,
+	  the covered form parks, and the region narrows to the card )
+	;tap-mark JSR2
+	;slip-rec ui/slip
+	#00 ;tap-check JSR2
+	;form-slip .ui-zp/form* LDZ2 ;s-slip-form tap-is
+	.ui-zp/focus* LDZ2 #0000 NEQ2 ;s-slip-focus tap-ok
+	;ui/reg-cols LDA #00 SWP #000f ;s-slip-cols tap-is
+	;form-main ;ui/slip-form* LDA2 ;s-slip-parked tap-is
+
+	( a full tick with the slip open draws cleanly )
+	;tap-mark JSR2
+	#03 ui/mark-dirty ui/tick
+	.ui-zp/dirty LDZ #00 EQU ;s-clean1 tap-ok
+
+	( Esc closes the slip and the covered view restores )
+	;tap-mark JSR2
+	#1b .Controller/key DEO ui/on-key
+	#00 ;tap-check JSR2
+	;form-main .ui-zp/form* LDZ2 ;s-restored-form tap-is
+	;w-open .ui-zp/focus* LDZ2 ;s-restored-focus tap-is
+	;ui/slip-rec* LDA2 #0000 EQU2 ;s-slip-closed tap-ok
+
+	( closing a closed slip is a no-op; esc without a slip reports 0 )
+	ui/slip-close
+	;form-main .ui-zp/form* LDZ2 ;s-still-main tap-is
+	ui/slip-esc #00 SWP #0000 ;s-esc0 tap-is
+	#03 ui/mark-dirty ui/tick
+	.ui-zp/dirty LDZ #00 EQU ;s-clean2 tap-ok
+
+	( reopening: slip-esc reports 1 and closes )
+	;slip-rec ui/slip
+	ui/slip-esc #00 SWP #0001 ;s-esc1 tap-is
+	;form-main .ui-zp/form* LDZ2 ;s-esc-restored tap-is
+
+	( geometry invalidation: a viewport change closes the slip )
+	;slip-rec ui/slip
+	;form-slip .ui-zp/form* LDZ2 ;s-reopened tap-is
+	#0141 .Screen/width DEO2
+	#03 ui/mark-dirty ui/tick
+	;ui/slip-rec* LDA2 #0000 EQU2 ;s-geom-closed tap-ok
+	;form-main .ui-zp/form* LDZ2 ;s-geom-restored tap-is
+
+	( settle: a final clean tick on the restored view )
+	#03 ui/mark-dirty ui/tick
+	.ui-zp/dirty LDZ #00 EQU ;s-clean3 tap-ok
+
+	;tap-done JSR2
+BRK
+
+@on-save ( -> ) JMP2r
+@on-open-slip ( -> ) ;slip-rec ui/slip JMP2r
+@on-slip-close ( -> ) ui/slip-close JMP2r
+
+( --- covered form: header, text field, a button that opens the slip --- )
+@form-main
+	01 01 01 0e =hdr-main 0000 0000 0000
+	@w-field 02 02 01 0c =buf-main 0000 0000 0000
+	@w-open 06 03 01 06 =btn-open =on-open-slip 0000 0000
+	00
+
+( --- the slip: a label and a Done button --- )
+@form-slip
+	01 01 01 0e =slip-text 0000 0000 0000
+	06 02 01 06 =slip-ok =on-slip-close 0000 0000
+	00
+
+@slip-rec
+	=form-slip
+	=slip-title
+
+@title "Slip 20 "Test 00
+@hints 00
+@hdr-main "Main 00
+@hdr-slip 00
+@buf-main 0a 00 $8
+@btn-open "About 00
+@slip-ok "Done 00
+@slip-text "About 20 "this 20 "ROM 00
+@slip-title "About 00
+
+@s-clean0 "clean 00
+@s-form0 "form 00
+@s-form-stays "form 20 "stays 00
+@s-slip-form "slip 20 "form 00
+@s-slip-focus "slip 20 "focus 00
+@s-slip-cols "slip 20 "cols 00
+@s-slip-parked "parked 00
+@s-clean1 "clean 20 "open 00
+@s-restored-form "restored 20 "form 00
+@s-restored-focus "restored 20 "focus 00
+@s-slip-closed "slip 20 "closed 00
+@s-still-main "still 20 "main 00
+@s-esc0 "esc 20 "free 00
+@s-clean2 "clean 20 "two 00
+@s-esc1 "esc 20 "eats 00
+@s-esc-restored "esc 20 "restored 00
+@s-reopened "reopened 00
+@s-geom-closed "geom 20 "closed 00
+@s-geom-restored "geom 20 "form 00
+@s-clean3 "clean 20 "three 00
+
+( harness tail )
+~tap.tal
+~ui/all.tal
