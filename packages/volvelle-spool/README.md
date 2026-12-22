@@ -14,16 +14,18 @@ The job runs while the shell is suspended, locked, or closed. It drains `spool/o
 - The `spool/ctl` materialization with the honest degradation vocabulary.
 - The optional `inbox` service lookup for device-level attention.
 
+## The shared engine
+
+The job carries no RNS stack and no identity of its own. It loads the `messaging-reticulum` provider library — the same engine, and through it the same SolarOS Credentials identity, as the `solaros-reticulum` worker — and drives it through the control and RRCP tables. One Reticulum stack exists per install. Starting the `reticulum` worker and this job together is a resource-ownership conflict, an explicit error through SolarOS exclusive claims. The build compiles only this glue against the engine's public ABI headers from the sibling checkout; the engine ships in the installed library.
+
 ## Not implemented yet
 
-- The microReticulum custody: the identity load, the propagation-node fetch windows, the TCP-side RRCP, and the courier sneakernet imports.
-- The exclusive radio claims and the one-stack-one-radio-owner rule against the `reticulum` worker.
+- The §7.6-to-RRCP bridge: the route tables that carry `spool/out/<route>/` jobs into the engine's RRCP spool and stage deliveries into `spool/in/`.
+- The propagation-node fetch windows, the TCP-side RRCP dials, and the courier sneakernet tray.
 - The host graph runtime on the vendored MicroFlo.
 - The contact mirror and the message projection through `messaging-volvelle`.
-- The `sys/rns/state`, `sys/radio/state`, and `sys/power/stat` writers.
+- The `sys/power/stat` writer; the `sys/rns/state` and `sys/radio/state` files bootstrap honestly until the engine feeds them.
 - The quiet-hours schedule from `sys/clock/ctl` and the grade-0 handling.
-
-The vendored C++ engine set (MicroFlo, microReticulum, RRCP, Dacar) is staged at build time from the `solaros-reticulum` checkout, but the build does not link it into this artifact yet.
 
 ## Tests
 
