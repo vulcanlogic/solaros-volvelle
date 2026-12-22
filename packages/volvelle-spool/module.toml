@@ -20,5 +20,5 @@ required_services = [
     { name = "power", abi = 1, minimum_struct_size = 72 },
     { name = "stream.tcp", abi = 1, minimum_struct_size = 24 },
     { name = "radio", abi = 1, minimum_struct_size = 128 },
-    { name = "library", abi = 1, minimum_struct_size = 40 },
+    { name = "library", abi = 1, minimum_struct_size = 24 },
 ]
