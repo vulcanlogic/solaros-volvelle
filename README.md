@@ -24,7 +24,7 @@ The platform plan is the normative document for the architecture. It lives in th
 
 The app and the job talk through the filesystem. They send no inter-process messages. The job drains `spool/out/` and fills `spool/in/`. The app and the ROMs read the state files the job writes.
 
-The `volvelle` app and the `reticulum` worker of the solaros-reticulum module must not run over the same radio at the same time. SolarOS exclusive claims turn that conflict into an explicit resource-ownership error, never a silent split identity.
+One Reticulum engine exists per install: the spool job and the `reticulum` worker of the solaros-reticulum module drive the same `messaging-reticulum` library and the same identity. Starting both at once is a resource-ownership conflict, an explicit error through SolarOS exclusive claims, never a silent second stack.
 
 ## Install
 
@@ -43,7 +43,7 @@ You need the sibling checkouts and the ESP32-S3 toolchain:
 
 - `../solar_os`: the firmware checkout. The build discovers it there and accepts `SOLAROS_FIRMWARE_PROJECT_DIR` as an override.
 - `../solaros-uxn`: [the Uxn module](https://github.com/vulcanlogic/solaros-uxn). This checkout follows its seam shape and its test conventions.
-- `../solaros-reticulum`: [the networking module](https://github.com/vulcanlogic/solaros-reticulum). Its vendored trees (microReticulum, RRCP, Dacar, monocypher) are build-time inputs here, so the two checkouts track the same pinned revisions.
+- `../solaros-reticulum`: [the networking module](https://github.com/vulcanlogic/solaros-reticulum). It owns the one Reticulum engine and identity (the SolarOS Credentials record of the `reticulum` provider instance); the spool job builds against the engine's public ABI headers from this checkout and drives the installed library at runtime.
 
 Build the packages:
 
@@ -78,7 +78,7 @@ The device bring-up plan, the recorded experiments, and the recorded platform li
 
 ## Vendoring
 
-The vendored trees live under `vendor/` and keep their upstream licenses. Each tree records its provenance and every local change in a `README.solaros.md`. Re-syncing a vendored tree is a deliberate re-vendoring act with a fresh commit from the monorepo. Agents never edit vendored sources in place. See `AGENTS.md`..
+The vendored trees live under `vendor/` and keep their upstream licenses. Each tree records its provenance and every local change in a `README.solaros.md`. Re-syncing a vendored tree is a deliberate re-vendoring act with a fresh commit from the monorepo. Agents never edit vendored sources in place. See `AGENTS.md`.
 
 ## License
 
