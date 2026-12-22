@@ -27,7 +27,7 @@ The app hosts two Uxn VMs as guest state inside one resumable session. VM #1 run
 ## Not implemented yet
 
 - Factotum VFS over the File device (the synthetic namespace is reserved; the mount lands with the keystore).
-- The context engine's at-rest ciphertext store and the notification cadence.
+- The context engine's at-rest ciphertext store and the notification cadence. The daemon actors (`sys:volvelle-spool` custody transitions, `sys:inbox` unread arrivals) already feed the ring.
 - The E2 change wake and the `sys/config/` projection switch.
 - The `video_open_index2` theme ladder and `video_open_mono1` for 1-bit panels.
 - The Audio device. The platform DEFAULT omits it on constrained boards.
