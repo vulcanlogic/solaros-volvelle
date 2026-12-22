@@ -1,7 +1,6 @@
 # Volvelle vendoring provenance
 
-Vendored from the Volvelle monorepo (`github.com/vulcanlogic/volvelle`,
-branch `main`) at commit `9fe2bb5` ("Plan SolarOS contacts and messaging
+Vendored from the Volvelle monorepo (`rns://3ea5aad068a337670f5bb8073226adb4/public/volvelle`, branch `main`) at commit `9fe2bb5` ("Plan SolarOS contacts and messaging
 integration in the platform doc"), retrieved 2026-12-22. Module sources are
 EUPL-1.2; vendored trees keep their upstream licenses.
 

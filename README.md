@@ -1,104 +1,85 @@
 # Volvelle for SolarOS
 
-The ESP32-S3 module family packages the Volvelle shell for
-[SolarOS](https://github.com/nilseuropa/solar_os). One `pkg install volvelle`
-installs three artifacts:
+This repository carries the SolarOS module family for Volvelle. You build it beside a SolarOS firmware checkout and two sibling module checkouts. The module family installs with one `pkg install volvelle` command and gives SolarOS the Volvelle shell.
 
-- `volvelle` (app, lifecycle ABI 2): the resumable GUI app that carries the
-  whole shell. It hosts the two Uxn virtual machines, the dual-viewport
-  composite, the synthesized `sys/` tree, the File device, Factotum, and the
-  E1 TCP transports. SolarOS sees one app named `volvelle` that opens `.rom`
-  files.
-- `volvelle-spool` (job, lifecycle ABI 1): the resident background worker
-  that owns RRCP store-and-forward, microReticulum custody, the radio
-  claims, and the host graph runtime. It drains `spool/out/`, fills
-  `spool/in/`, and keeps the `sys/` state files fresh while the shell app is
-  suspended or closed.
-- `messaging-volvelle` (library, lifecycle ABI 1): the provider library the
-  spool worker loads. It projects discovered peers and staged messages into
-  the SolarOS contacts and messages stores. The projection is opt-in at
-  runtime through `sys/config/`.
+The platform plan is the normative document for the architecture. It lives in the Volvelle monorepo at `docs/platform_solaros.md`, on the Reticulum network at `rns://3ea5aad068a337670f5bb8073226adb4/public/volvelle`. Read it before you change this code. This README states what this repository gives, how you build it, and the current status.
 
-The interface between the app and the job is the filesystem. There is no
-inter-process communication. Read the two-module split, the device mapping,
-and the storage layout in the platform plan:
-[Volvelle on SolarOS](https://github.com/vulcanlogic/volvelle/blob/main/docs/platform_solaros.md).
+## Terms
 
-## Build
+- **SolarOS**: the ESP32-S3 operating environment with a shell, sessions, background jobs, and signed native-module packaging.
+- **app**: a resumable foreground module. The `volvelle` app carries the whole shell.
+- **job**: a background module that stays loaded until you stop it. The `volvelle-spool` job owns custody.
+- **library**: code a worker loads. The `messaging-volvelle` library projects contacts and messages.
+- **spool**: the RRCP job and notice queue: `spool/out/`, `spool/in/`, and `spool/ctl`.
+- **custody**: the background RRCP and RNS store-and-forward service.
+- **VM**: the Uxn virtual machine. The app hosts two VMs.
 
-Place this checkout beside the sibling checkouts:
+## The modules
 
-- `../solar_os` on a branch with the native module ABI, buildable for
-  ESP32-S3 with ESP-IDF and the matching toolchain on `PATH`.
-- `../solaros-uxn`, whose vendored Uxn core, tests, and adapter pattern this
-  checkout follows for the app seam.
-- `../solaros-reticulum`, whose vendored `microreticulum`, `rrcp`, `dacar`,
-  and `crypto` trees this checkout reuses. The spool job shares those pinned
-  trees, so the two checkouts track the same networking code.
+| Module | Type | Purpose |
+| --- | --- | --- |
+| `volvelle` | app, lifecycle ABI 2 | The resumable GUI app. It hosts the two VMs, the File device, the `sys/` tree, and the E1 TCP transports. It opens `.rom` files. |
+| `volvelle-spool` | job, lifecycle ABI 1 | The background worker. It owns RRCP store-and-forward, microReticulum custody, the radio claims, and the host graph runtime. |
+| `messaging-volvelle` | library, lifecycle ABI 1 | The provider library the spool worker loads. It writes into the SolarOS contacts and messages stores. The projection is opt-in at runtime. |
 
-The build discovers the firmware checkout at `../solar_os` and accepts
-`SOLAROS_FIRMWARE_PROJECT_DIR` as an override. This checkout is never a build
-target of the firmware tree, and it never edits upstream sources in place.
+The app and the job talk through the filesystem. They send no inter-process messages. The job drains `spool/out/` and fills `spool/in/`. The app and the ROMs read the state files the job writes.
 
-Configure and build each package with the matching SolarOS toolchain:
-
-1. Set the ESP32-S3 cross compiler on `PATH`
-   (`xtensa-esp32s3-elf-gcc`).
-2. Run `cmake -B build/volvelle packages/volvelle` and build the `elf`
-   target for the app package.
-3. Run `cmake -B build/volvelle-spool packages/volvelle-spool` and build the
-   `typed_elf` target for the job package.
-4. Run `cmake -B build/messaging-volvelle packages/messaging-volvelle` and
-   build the `typed_elf` target for the library package.
-
-Each build verifies the ELF's relocations and imports through the firmware
-component builder.
-
-To include the signed bundle in a CID catalog build, pass
-`--module-root ../solaros-volvelle/packages` beside
-`../solaros-uxn/packages` and `../solaros-reticulum/packages`.
+The `volvelle` app and the `reticulum` worker of the solaros-reticulum module must not run over the same radio at the same time. SolarOS exclusive claims turn that conflict into an explicit resource-ownership error, never a silent split identity.
 
 ## Install
 
-Sideload the artifacts, or install from a matching catalog. One
-`pkg install volvelle` installs all three: the app declares
-`bundle_members` for the spool worker, and both declare `dependencies` on
-`messaging-volvelle`. After install, launch the shell by name, open a `.rom`
-file in `Files`, or run `session create volvelle display0 [args]`. A
-`job start volvelle-spool` line in `/.shell/startup` restarts custody after
-deep sleep.
+You sideload the artifacts, or you install from a matching catalog:
 
-The app and the `reticulum` worker of solaros-reticulum must not run
-concurrently over the same radio. SolarOS exclusive claims make the conflict
-an explicit resource-ownership error.
+1. Install the three artifacts into `/modules`.
+2. Run `pkg install volvelle` on the device.
+3. Launch the shell by name, or open a `.rom` file in `Files`, or run `session create volvelle display0 [args]`.
+4. Put a `job start volvelle-spool` line into `/.shell/startup`. Custody then restarts after a deep-sleep reboot.
 
-## Source dependencies
+See [docs/build.md](docs/build.md) for the artifact paths and the catalog build.
 
-The vendored set carries its own licenses under `vendor/`. Each vendored
-tree records provenance and every local change in its `README.solaros.md`:
+## Build
 
-- `vendor/volvelle/`: the portable host layer, the system ROM sources, the
-  fonts, and MicroFlo, vendored from the Volvelle monorepo.
-- The networking set (`microreticulum`, `rrcp`, `dacar`, `crypto`) is not
-  vendored here. The build stages it from `../solaros-reticulum/vendor/`, so
-  the two checkouts track the same pinned trees. The Uxn core stays the
-  Volvelle portable core (`uxn2_core.c`), the seam every Volvelle host
-  compiles against; the recorded option to rebase it on the
-  `solaros-uxn` seam stays a deliberate re-vendoring decision.
+You need the sibling checkouts and the ESP32-S3 toolchain:
+
+- `../solar_os`: the firmware checkout. The build discovers it there and accepts `SOLAROS_FIRMWARE_PROJECT_DIR` as an override.
+- `../solaros-uxn`: the Uxn module. This checkout follows its seam shape and its test conventions.
+- `../solaros-reticulum`: the networking module. Its vendored trees (microReticulum, RRCP, Dacar, monocypher) are build-time inputs here, so the two checkouts track the same pinned revisions.
+
+Build the packages:
+
+1. Put `xtensa-esp32s3-elf-gcc` on `PATH`.
+2. Run `cmake -B build/volvelle packages/volvelle`.
+3. Build the `elf` target.
+4. Repeat steps 2 and 3 for `packages/volvelle-spool` and the `typed_elf` target.
+5. Repeat steps 2 and 3 for `packages/messaging-volvelle` and the `typed_elf` target.
+
+Each build verifies the ELF relocations and imports through the firmware component builder. The system chrome ROMs (status, launcher) assemble on the host with the vendored stock `uxnasm` and embed into the app ELF.
+
+See [docs/build.md](docs/build.md) for the detailed procedure and the troubleshooting notes.
 
 ## Tests
 
-Tests run on the host before device bring-up:
+The tests run on the host before any device bring-up:
 
 1. Change into `tests/`.
 2. Run `make test`.
 
-The suite asserts the app adapter (a test ROM boots and the event loop runs
-to a bounded close), the HAL key mapping, the path sandbox, the plumb
-re-serialization grammar, and the spool message grammar against the public
-headers of the sibling firmware checkout.
+The suite covers the app adapter, the HAL key mapping, the path sandbox, the plumb grammar, and the spool message grammar. The app adapter compiles the real module against the public firmware headers, boots a test ROM, and drives the event loop to a bounded close.
+
+## Status
+
+The module family is a work in progress. Each package README records what is implemented and what the next bring-up slice adds:
+
+- [packages/volvelle/README.md](packages/volvelle/README.md)
+- [packages/volvelle-spool/README.md](packages/volvelle-spool/README.md)
+- [packages/messaging-volvelle/README.md](packages/messaging-volvelle/README.md)
+
+The device bring-up plan, the recorded experiments, and the recorded platform limitations are in [docs/bring-up.md](docs/bring-up.md).
+
+## Vendoring
+
+The vendored trees live under `vendor/` and keep their upstream licenses. Each tree records its provenance and every local change in a `README.solaros.md`. Re-syncing a vendored tree is a deliberate re-vendoring act with a fresh commit from the monorepo. Agents never edit vendored sources in place. See `AGENTS.md`..
 
 ## License
 
-Module sources carry the European Union Public Licence 1.2; see
-`LICENSE.md`. Vendored trees keep their upstream licenses under `vendor/`.
+The module sources carry the European Union Public Licence 1.2 (EUPL-1.2). The modules are separate dynamically-loaded artifacts that speak versioned SolarOS service tables. No SolarOS source is aggregated into them. See [LICENSE.md](LICENSE.md).

@@ -1,0 +1,44 @@
+# Bring-up
+
+This document records the device bring-up plan, the experiments, and the platform limitations for the Volvelle SolarOS modules. The platform plan states the normative duties. This document records where we stand on the device. Update it as you retire each item.
+
+## Bring-up order
+
+Do the experiments in this order. Each one retires an implementation risk before later work builds on it.
+
+1. **Service-table admission for job executions.** The `radio` and `stream.tcp` tables are public ABI, but the runtime grants decide what an execution can call. Write one hello-job that claims a radio, opens a TCP stream, and publishes to the inbox. Verify all three. Record whether the `stream.tcp` endpoint limit is per execution or firmware global.
+2. **Provider-library lease and projection deltas.** Extend the hello-job with the `messaging-volvelle` shape. Load the library from the worker, register the class, allocate the instance, upsert one discovered contact, publish one inbound message, and drain one outbox send. Confirm the struct minima at or above the `messaging-reticulum` values. Record what `upsert_discovered` writes over a user-renamed contact.
+3. **ELF and PSRAM budgets.** The load cap is 2 MiB into executable PSRAM. Measure the three artifacts and the guest state on the smallest target. The current manifest minima are estimates: the app declares 512 KiB PSRAM, the job declares none yet. Measure, then correct the manifest.
+4. **`stream.tcp` runtime semantics.** The E1 mapping classifies an unresolvable host as `0x01`, a refused dial as `0x02`, and a slow dial through a 3 s connect window. Exercise a round-trip on QEMU before the corpus adapter depends on it. The app glue re-claims the stream by endpoint name today. Verify the open-versus-connect separation on the real ABI.
+5. **E-paper refresh fidelity.** The presenter owns refresh modes. Confirm the presenter diffs submitted frames. If it does not, record the full-frame submit cost.
+
+## QEMU conformance adapter
+
+The SD31 driver contract maps onto the SolarOS QEMU targets:
+
+| Driver clause | SolarOS-QEMU equivalent |
+| --- | --- |
+| `--root <dir>` | QEMU hostfs bound to the data root |
+| `--headless` | `qemu_esp32s3` headless target |
+| `--single-rom <path>` | `volvelle <path>` over the QEMU serial console |
+| Input injection | the QEMU input protocol |
+| Assertions | hostfs file state and serial output |
+
+The host adapter test in `tests/` covers the same shape on the host today. The corpus ROMs run unchanged. The runner installs AgentTest, and stock hosts never implement it.
+
+## Recorded platform limitations
+
+- **No radio wake source.** SolarOS wakes from deep sleep on KEY, armed RTC, or RESET only. A grade-0 arrival surfaces at the next wake. It never wakes the device.
+- **Coalesced wakes.** A suspended session executes nothing. The job keeps the state files fresh, so a wake renders current content. The update latency, not the content, degrades.
+- **Path bound.** The firmware path limit is 160 bytes against the Volvelle 256-byte limit. A ROM-visible name whose resolved path exceeds the limit fails as the missing-path behavior.
+- **Read-session pinning.** The `fs` table has no stream primitive. The module emulates the pin with a stat identity check per chunk. A file replaced without size or mtime movement can slip past the check. This is narrower than the spec guarantee and is recorded.
+- **Coexistence flash cost.** The `uxn` module and this module carry separate copies of a Uxn core. The cost is flash only. Runtime coexistence is gated by the radio-claim and opener-precedence rules.
+
+## Open items
+
+These decisions belong to the user. Do not act on them unilaterally:
+
+- The T-Deck Max board profile upstream in SolarOS.
+- The `.rom` opener precedence when both the `uxn` module and `volvelle` are installed.
+- The signed-catalog entry for the module family.
+- The rebase of the vendored core onto the `solaros-uxn` seam. See the vendoring note in `vendor/volvelle/README.solaros.md` for why this checkout keeps the portable core today.
