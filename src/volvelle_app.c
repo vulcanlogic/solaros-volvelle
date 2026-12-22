@@ -24,6 +24,7 @@
 #include "volvelle_fs.h"
 #include "volvelle_hal.h"
 #include "volvelle_plumb.h"
+#include "volvelle_roms.h"
 #include "volvelle_solaros.h"
 
 SOLAR_OS_NATIVE_APP_MANIFEST = {
@@ -64,6 +65,16 @@ static char booted_rom[VOLVELLE_PLUMB_PATH_MAX + 1];
 static uint16_t screen_palette_rgb565[4];
 static bool video_open_done;
 static uint16_t video_width, video_height;
+
+/* The sys/roms tree serves the embedded chrome ROMs. */
+static const volvelle_embedded_rom_t *
+rom_find(const char *name)
+{
+	for(size_t i = 0; i < volvelle_embedded_rom_count; ++i)
+		if(strcmp(volvelle_embedded_roms[i].name, name) == 0)
+			return &volvelle_embedded_roms[i];
+	return NULL;
+}
 
 /* ---------------------------------------------------------------- */
 /* E1: the allowlisted Console transport over stream.tcp (SD32). One
@@ -225,6 +236,14 @@ synthetic_stat(void *ctx, const char *rel, unsigned int *size, int *dir)
 			*size = (unsigned int)set->entries[i].length;
 			return 0;
 		}
+	/* The sys/roms tree serves the embedded chrome ROMs. */
+	if(strncmp(rel, "sys/roms/", 8) == 0) {
+		const volvelle_embedded_rom_t *rom = rom_find(rel + 8);
+		if(rom) {
+			*size = (unsigned int)rom->length;
+			return 0;
+		}
+	}
 	return -1;
 }
 
@@ -232,12 +251,19 @@ static unsigned int
 synthetic_read(void *ctx, const char *rel, Uint8 *dest, unsigned int len)
 {
 	volvelle_ctl_set_t *set = ctx;
-	(void)rel;
-	(void)dest;
-	(void)len;
 	(void)set;
 	/* Writable control instances read as empty: ROMs write them and
 	 * consume the host's response through state files or the Console. */
+	/* The sys/roms tree serves the embedded chrome ROMs; the caller
+	 * owns the read cursor per path, so serve from the start. */
+	if(strncmp(rel, "sys/roms/", 8) == 0) {
+		const volvelle_embedded_rom_t *rom = rom_find(rel + 8);
+		if(rom && dest) {
+			const unsigned int copy = len < rom->length ? len : (unsigned int)rom->length;
+			memcpy(dest, rom->bytes, copy);
+			return copy;
+		}
+	}
 	return 0;
 }
 

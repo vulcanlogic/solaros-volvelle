@@ -17,6 +17,12 @@
 #include "solar_os_native_tcp_stream_abi.h"
 #include <sys/stat.h>
 
+/* The embedded-ROM table is empty in the adapter build; the device
+ * build generates it with build.py. */
+#include "volvelle_roms.h"
+const volvelle_embedded_rom_t volvelle_embedded_roms[1] = {{0, 0, 0}};
+const size_t volvelle_embedded_rom_count = 0;
+
 #define main volvelle_entry
 #include "../src/volvelle_app.c"
 
