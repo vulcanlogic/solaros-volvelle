@@ -605,6 +605,17 @@ main(int argc, char **argv)
 		controls_dispatch();
 		e1_step();
 		screen_update();
+		/* The strip renders in its own loop pass and the host reboots
+		 * it defensively when it halts (launcher.md §1.1). */
+		if(!single_rom) {
+			svm_update();
+			if(svm_halted()) {
+				svm_reboot(1);
+				svm_resize(volvelle_screen_pane_width(screen),
+					VOLVELLE_STATUS_H);
+				svm_eval_reset();
+			}
+		}
 		if(screen_reqsize)
 			screen_resize(volvelle_screen_pane_width(screen),
 				volvelle_screen_pane_height(screen));
