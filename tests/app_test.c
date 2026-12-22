@@ -311,14 +311,41 @@ test_main(void)
 	}
 	const char *smoke = getenv("VOLVELLE_SMOKE_ROM");
 
+	/* Install one app for the launcher index: apps/smoke/smoke.rom.
+	 * The smoke fixture doubles as the installed utility. */
+	{
+		const char *smoke = getenv("VOLVELLE_SMOKE_ROM");
+		if(smoke) {
+			assert(mkdir("volvelle/apps", 0755) == 0 || errno == EEXIST);
+			char app_dir[256];
+			snprintf(app_dir, sizeof(app_dir), "volvelle/apps/smoke");
+			assert(mkdir(app_dir, 0755) == 0 || errno == EEXIST);
+			char app_rom[512];
+			snprintf(app_rom, sizeof(app_rom), "%s/smoke.rom", app_dir);
+			FILE *in = fopen(smoke, "rb"), *out = fopen(app_rom, "wb");
+			assert(in && out);
+			int c;
+			while((c = fgetc(in)) != EOF) fputc(c, out);
+			fclose(in), fclose(out);
+		}
+	}
+
 	/* Full-shell mode with no ROM argument: the strip and the launcher
 	 * boot from the adapter's embedded table and the loop runs to the
-	 * bounded close. */
+	 * bounded close. The launcher index materializes; the launch
+	 * contract drives the VM #2 swap. */
 	{
 		char *no_args[1] = {(char *)"volvelle"};
 		stub_loops = 0, stub_stop = false, stub_exit_code = -1;
 		assert(volvelle_entry(1, no_args) == 0);
 		assert(stub_exit_code == 0);
+		/* The launcher index was written with the installed app. */
+		FILE *txt = fopen("volvelle/apps.txt", "r");
+		char line[32];
+		assert(txt != NULL);
+		assert(fgets(line, sizeof(line), txt) != NULL);
+		assert(strcmp(line, "smoke\n") == 0);
+		fclose(txt);
 	}
 	/* The BRK ROM boots, the event loop runs to the bounded close, and
 	 * the module reports the exit byte (0). */

@@ -352,6 +352,8 @@ controls_dispatch(void)
 	}
 }
 
+static bool shell_home(void);
+
 static void
 guest_input_drain(void)
 {
@@ -380,7 +382,8 @@ guest_input_drain(void)
 		case VOLVELLE_HAL_INTERCEPT:
 			/* KEY_APP_EXIT: flush + home (full shell) or restart
 			 * (single-ROM). The flush is the module's exit path. */
-			dev[0x0f] |= 0x80u;
+			if(single_rom) dev[0x0f] |= 0x80u;
+			else if(shell_home()) dev[0x0f] = 0;
 			continue;
 		default:
 			continue;
@@ -563,6 +566,67 @@ shell_boot_vm2(const char *rom_path, const char *slug)
 	return !dev[0x0f];
 }
 
+/* Consumes the launcher's `launch` contract file (launcher.md §4.2.1):
+ * the ROM writes the app id, the host swaps VM #2 into
+ * apps/<slug>/<slug>.rom with its per-slug working root, and drains the
+ * file. An unknown slug drops the request with a host-side log. */
+static bool
+launch_poll(void)
+{
+	char path[SOLAR_OS_NATIVE_FS_PATH_MAX + 1];
+	char bytes[16];
+	size_t size = 0;
+	char rom_path[SOLAR_OS_NATIVE_FS_PATH_MAX + 1];
+	if(!fs_service || strcmp(current_ctx, "launcher") == 0) return false;
+	if(fs_service->resolve(volume.workspace, "launch", path, sizeof(path)) !=
+		SOLAR_OS_NATIVE_OK)
+		return false;
+	if(fs_service->read(path, bytes, sizeof(bytes) - 1, &size) !=
+		SOLAR_OS_NATIVE_OK || !size)
+		return false;
+	bytes[size] = '\0';
+	{
+		char *end = bytes + size;
+		while(end > bytes && (end[-1] == '\n' || end[-1] == '\r' ||
+			end[-1] == ' ')) --end;
+		*end = '\0';
+	}
+	(void)fs_service->truncate(path, 0);
+	if(!volvelle_slug_valid(bytes)) {
+		host->write_utf8("launch: bad slug\n", 17);
+		return false;
+	}
+	{
+		char slug_dir[SOLAR_OS_NATIVE_FS_PATH_MAX + 1];
+		char dotted[16];
+		if(fs_service->resolve(volume.workspace, "apps", slug_dir,
+			sizeof(slug_dir)) != SOLAR_OS_NATIVE_OK ||
+			fs_service->join(slug_dir, bytes, slug_dir, sizeof(slug_dir)) !=
+			SOLAR_OS_NATIVE_OK)
+			return false;
+		if(snprintf(dotted, sizeof(dotted), "%s.rom", bytes) < 0) return false;
+		if(fs_service->resolve(slug_dir, dotted, rom_path, sizeof(rom_path)) !=
+			SOLAR_OS_NATIVE_OK)
+			return false;
+	}
+	if(!shell_boot_vm2(rom_path, bytes)) {
+		host->write_utf8("launch: boot failed\n", 20);
+		return false;
+	}
+	return true;
+}
+
+/* Returns VM #2 to the launcher (the full-shell home). */
+static bool
+shell_home(void)
+{
+	const volvelle_embedded_rom_t *launcher_rom = rom_find("launcher");
+	if(!launcher_rom) return false;
+	if(!materialize_rom(launcher_rom, booted_rom, sizeof(booted_rom)))
+		return false;
+	return shell_boot_vm2(booted_rom, "launcher");
+}
+
 int
 main(int argc, char **argv)
 {
@@ -701,6 +765,14 @@ main(int argc, char **argv)
 		pointer_drain();
 		controls_dispatch();
 		e1_step();
+		if(launch_poll()) continue;
+		if(!single_rom && dev[0x0f]) {
+			/* A foreground app halts into the launcher; the restart
+			 * byte reports only when the launcher itself halts. */
+			if(current_ctx[0] && strcmp(current_ctx, "launcher") != 0) {
+				if(shell_home()) continue;
+			}
+		}
 		screen_update();
 		/* The strip renders in its own loop pass and the host reboots
 		 * it defensively when it halts (launcher.md §1.1). */
