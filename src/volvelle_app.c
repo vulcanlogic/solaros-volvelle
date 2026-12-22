@@ -24,6 +24,7 @@
 #include "volvelle_fs.h"
 #include "volvelle_hal.h"
 #include "volvelle_screen.h"
+#include "status_vm.h"
 #include "volvelle_plumb.h"
 #include "volvelle_roms.h"
 #include "volvelle_solaros.h"
@@ -432,6 +433,32 @@ session_continue(void)
 	return true;
 }
 
+/* Materializes one embedded ROM under the data root's sys/roms tree so
+ * both the host boot path and the guests' File device see the same
+ * bytes. The synthetic sys/roms view still serves the embedded table;
+ * this real file is the host-side boot copy. */
+static bool
+materialize_rom(const volvelle_embedded_rom_t *rom, char *out, size_t capacity)
+{
+	char path[SOLAR_OS_NATIVE_FS_PATH_MAX + 1];
+	if(!rom || !fs_service) return false;
+	if(fs_service->resolve(volume.workspace, "sys/roms", path, sizeof(path)) !=
+		SOLAR_OS_NATIVE_OK)
+		return false;
+	(void)fs_service->mkdir(path, true, true);
+	if(fs_service->join(path, rom->name, path, sizeof(path)) != SOLAR_OS_NATIVE_OK)
+		return false;
+	{
+		char rom_path[SOLAR_OS_NATIVE_FS_PATH_MAX + 1];
+		if(snprintf(rom_path, sizeof(rom_path), "%s.rom", path) < 0) return false;
+		if(fs_service->write(rom_path, rom->bytes, rom->length, false) !=
+			SOLAR_OS_NATIVE_OK)
+			return false;
+		if(out && capacity) snprintf(out, capacity, "%s", rom_path);
+		return true;
+	}
+}
+
 int
 main(int argc, char **argv)
 {
@@ -462,12 +489,7 @@ main(int argc, char **argv)
 	streams = solar_os_native_stream_get(host->get_service,
 		SOLAR_OS_NATIVE_THROUGH(solar_os_native_stream_api_v1_t, close));
 
-	if(argc < 2) {
-		static const char usage[] = "usage: volvelle [file.rom] [args..]\n";
-		host->write_utf8(usage, sizeof(usage) - 1U);
-		return 1;
-	}
-	single_rom = true;
+	single_rom = argc > 1;
 	if(!volvelle_fs_bind(&volume, fs_service, NULL)) {
 		static const char message[] = "Volvelle data root unavailable.\n";
 		host->write_utf8(message, sizeof(message) - 1U);
@@ -477,9 +499,40 @@ main(int argc, char **argv)
 	core_set_synthetic_fs(&synthetic_fs);
 	core_set_console_transport(&e1_transport);
 
-	/* Single-ROM mode: the ROM's directory is its working root
-	 * (full-shell mode and the per-slug roots are the next slice). */
-	{
+	/* Size the VMs to the host display surface before they boot, so
+	 * GUI ROMs that probe .Screen/width at reset lay out to it. The
+	 * surface follows the platform through video_dimensions; no
+	 * hardcoded Volvelle or device number enters the VMs. */
+	if(!screen) screen = volvelle_screen_new();
+	volvelle_screen_bind(screen, foreground);
+	volvelle_screen_strip(screen, !single_rom);
+
+	/* Full-shell mode boots the status strip first (VM #1). A strip
+	 * that halts at boot disables itself; the host reboots it
+	 * defensively later (launcher.md §1.1). */
+	if(!single_rom) {
+		const volvelle_embedded_rom_t *status_rom = rom_find("status");
+		if(!status_rom) {
+			static const char message[] =
+				"Volvelle status ROM unavailable; running without the strip.\n";
+			host->write_utf8(message, sizeof(message) - 1U);
+			volvelle_screen_strip(screen, false);
+		} else if(!materialize_rom(status_rom, booted_rom, sizeof(booted_rom)) ||
+			svm_boot(booted_rom) != 1) {
+			static const char message[] = "Could not load the status ROM.\n";
+			host->write_utf8(message, sizeof(message) - 1U);
+			volvelle_screen_strip(screen, false);
+		} else {
+			int surface_w = 0, surface_h = 0;
+			(void)volvelle_screen_surface(&surface_w, &surface_h);
+			svm_resize(surface_w, VOLVELLE_STATUS_H);
+			svm_eval_reset();
+			if(svm_halted()) volvelle_screen_strip(screen, false);
+		}
+	}
+
+	if(single_rom) {
+		/* Single-ROM mode: the ROM's directory is its working root. */
 		char rom_path[SOLAR_OS_NATIVE_FS_PATH_MAX + 1];
 		if(fs_service->resolve(volume.workspace, argv[1], rom_path,
 			sizeof(rom_path)) != SOLAR_OS_NATIVE_OK) {
@@ -493,23 +546,45 @@ main(int argc, char **argv)
 			if(slash && slash != rom_path) *slash = '\0';
 			core_set_file_root(rom_path);
 		}
+		if(!system_boot(booted_rom, argc > 2)) {
+			static const char message[] = "Could not load ROM.\n";
+			host->write_utf8(message, sizeof(message) - 1U);
+			return 1;
+		}
+		if(volvelle_screen_apply(screen))
+			screen_resize(volvelle_screen_pane_width(screen),
+				volvelle_screen_pane_height(screen));
+		if(!uxn_eval(0x100)) {
+			static const char message[] = "ROM boot halted.\n";
+			host->write_utf8(message, sizeof(message) - 1U);
+		}
+	} else {
+		/* Full-shell mode: the launcher as VM #2 over the strip. The
+		 * data root is the working root; the launcher discovers the
+		 * installed ROMs under apps/. The launcher boots from the
+		 * embedded table when present. */
+		const volvelle_embedded_rom_t *launcher_rom = rom_find("launcher");
+		if(!launcher_rom || !materialize_rom(launcher_rom, booted_rom,
+			sizeof(booted_rom))) {
+			static const char message[] = "Could not load the launcher ROM.\n";
+			host->write_utf8(message, sizeof(message) - 1U);
+			return 1;
+		}
+		core_set_file_root(volume.workspace);
+		if(!system_boot(booted_rom, 0)) {
+			static const char message[] = "Launcher boot failed.\n";
+			host->write_utf8(message, sizeof(message) - 1U);
+			return 1;
+		}
+		if(volvelle_screen_apply(screen))
+			screen_resize(volvelle_screen_pane_width(screen),
+				volvelle_screen_pane_height(screen));
+		if(!uxn_eval(0x100)) {
+			static const char message[] = "Launcher boot halted.\n";
+			host->write_utf8(message, sizeof(message) - 1U);
+		}
 	}
-	/* Size the VM to the host display surface before the VM boots, so
-	 * GUI ROMs that probe .Screen/width at reset lay out to it. The
-	 * surface follows the platform through video_dimensions; no
-	 * hardcoded Volvelle or device number enters the VM. */
-	if(!screen) screen = volvelle_screen_new();
-	volvelle_screen_bind(screen, foreground);
-	volvelle_screen_strip(screen, false);
-	if(volvelle_screen_apply(screen))
-		screen_resize(volvelle_screen_pane_width(screen),
-			volvelle_screen_pane_height(screen));
-	if(!system_boot(booted_rom, argc > 2)) {
-		static const char message[] = "Could not load ROM.\n";
-		host->write_utf8(message, sizeof(message) - 1U);
-		return 1;
-	}
-	if(!uxn_eval(0x100)) {
+	if(!dev[0x0f] && argc > 2) {
 		static const char message[] = "ROM boot halted.\n";
 		host->write_utf8(message, sizeof(message) - 1U);
 	}

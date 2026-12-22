@@ -35,7 +35,7 @@ clean:
 	rm -f $(TESTS) $(TESTS:=.*.o) $(TESTS:=.o)
 
 app_test: app_test.c $(SRC)/volvelle_app.c $(SRC)/volvelle_fs.c $(SRC)/volvelle_hal.c $(SRC)/volvelle_plumb.c $(SRC)/volvelle_shared.c $(SRC)/volvelle_screen.c $(HOSTDIR)/status_vm.c $(CORE)/uxn2_core.c
-	$(CC) $(CPPFLAGS) -I$(SRC) -I$(CORE) -idirafter "$(FW_INCLUDE)" -std=c11 -O2 -Wall -Wextra -Werror -c $< -o $@.test.o
+	$(CC) $(CPPFLAGS) -I$(SRC) -I$(CORE) -idirafter "$(FW_INCLUDE)" -I$(HOSTDIR) -std=c11 -O2 -Wall -Wextra -Werror -c $< -o $@.test.o
 	$(CC) -std=c11 -O2 -I$(SRC) -I$(CORE) -idirafter "$(FW_INCLUDE)" -w -c $(SRC)/volvelle_fs.c -o $@.fs.o
 	$(CC) -std=c11 -O2 -I$(SRC) -I$(CORE) -idirafter "$(FW_INCLUDE)" -w -c $(SRC)/volvelle_hal.c -o $@.hal.o
 	$(CC) -std=c11 -O2 -I$(SRC) -I$(CORE) -idirafter "$(FW_INCLUDE)" -w -c $(SRC)/volvelle_plumb.c -o $@.plumb.o
