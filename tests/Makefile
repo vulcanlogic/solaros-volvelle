@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: EUPL-1.2
 CC ?= cc
-CFLAGS ?= -std=c11 -O2 -Wall -Wextra -Werror
+CFLAGS ?= -std=c11 -O2 -Wall -Wextra -Werror -D_DEFAULT_SOURCE
 SOLAROS_FIRMWARE_PROJECT_DIR ?= ../../solar_os
 FW_INCLUDE := $(SOLAROS_FIRMWARE_PROJECT_DIR)/include
 SRC := ../src
@@ -35,7 +35,7 @@ clean:
 	rm -f $(TESTS) $(TESTS:=.*.o) $(TESTS:=.o)
 
 app_test: app_test.c $(SRC)/volvelle_app.c $(SRC)/volvelle_fs.c $(SRC)/volvelle_hal.c $(SRC)/volvelle_plumb.c $(SRC)/volvelle_shared.c $(SRC)/volvelle_screen.c $(HOSTDIR)/status_vm.c $(CORE)/uxn2_core.c
-	$(CC) $(CPPFLAGS) -I$(SRC) -I$(CORE) -idirafter "$(FW_INCLUDE)" -I$(HOSTDIR) -std=c11 -O2 -Wall -Wextra -Werror -c $< -o $@.test.o
+	$(CC) $(CPPFLAGS) -I$(SRC) -I$(CORE) -idirafter "$(FW_INCLUDE)" -I$(HOSTDIR) -std=c11 -O2 -Wall -Wextra -Werror -D_DEFAULT_SOURCE -c $< -o $@.test.o
 	$(CC) -std=c11 -O2 -I$(SRC) -I$(CORE) -idirafter "$(FW_INCLUDE)" -w -c $(SRC)/volvelle_fs.c -o $@.fs.o
 	$(CC) -std=c11 -O2 -I$(SRC) -I$(CORE) -idirafter "$(FW_INCLUDE)" -w -c $(SRC)/volvelle_hal.c -o $@.hal.o
 	$(CC) -std=c11 -O2 -I$(SRC) -I$(CORE) -idirafter "$(FW_INCLUDE)" -w -c $(SRC)/volvelle_plumb.c -o $@.plumb.o
