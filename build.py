@@ -39,8 +39,8 @@ CRYPTO_SOURCES = (
     "Cipher.cpp", "Curve25519.cpp")
 
 # Per-package translation units. The app compiles the portable core from
-# the vendored host layer; VOLVELLE_NO_AUDIO omits the Audio device, the
-# platform DEFAULT for constrained boards. The spool job compiles only
+# the vendored host layer, with the Audio device live through the
+# foreground synth (the solaros-uxn audio-device design). The spool job compiles only
 # its glue: the custody engine lives in the installed messaging-reticulum
 # library, and the job drives it through the ABI tables.
 # Per-source extra defines (the second, prefixed core instance for the
@@ -125,7 +125,7 @@ INCLUDE_DIRS = {
 }
 
 DEFINES = {
-    "volvelle": ["VOLVELLE_NO_AUDIO=1"],
+    "volvelle": [],
 }
 
 

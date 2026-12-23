@@ -141,6 +141,19 @@ void screen_update(void);
 Uint8 core_wst(void);
 Uint8 core_rst(void);
 
+/* The Audio device (the SolarOS adaptation; the solaros-uxn
+   audio-device design): the mixer renders on the platform's synth worker
+   under the host mutex. The seam lives in the integrating module; headless
+   builds (VOLVELLE_NO_AUDIO) carry internal stubs. */
+int uxn_platform_audio_lock(void);
+void uxn_platform_audio_unlock(void);
+/* Called on a pitch write: lazy-opens the synth stream. */
+void uxn_platform_audio_request(void);
+/* The mixer + the event-loop note-end flush + the lazy-open probe. */
+unsigned uxn_audio_render(Sint16 *samples, unsigned frames, unsigned rate);
+unsigned uxn_audio_used(void);
+void uxn_cli_audio(void);
+
 /* Host-extension device hook: consulted only when the upstream device
    tables have no handler (ports 0xd0–0xff and other free pages). This is
    where the test harness (AgentTest 0xd0) plugs in, and later the Volvelle

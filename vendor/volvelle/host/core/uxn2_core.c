@@ -6,12 +6,12 @@
 #include <limits.h>
 #include <sys/stat.h>
 
-#ifndef VOLVELLE_NO_AUDIO
-/* the audio section below uses SDL audio + event APIs (upstream parity) */
-#include <SDL.h>
-#endif
 
 #include "uxn2_core.h"
+
+#ifndef VOLVELLE_NO_AUDIO
+static void audio_reset(void);
+#endif
 
 #ifndef __plan9__
 #define USED(x) (void)(x)
@@ -180,6 +180,9 @@ system_reboot(const unsigned int soft)
 		memset(ram, 0, 0x10000);
 	ptr[0] = ptr[1] = 0;
 	console_vector = screen_vector = controller_vector = mouse_vector = 0;
+#ifndef VOLVELLE_NO_AUDIO
+	audio_reset();
+#endif
 	rX = rY = rA = rMX = rMY = rMA = rML = rDX = rDY = rL1 = rL2 = 0;
 	return system_load(system_boot_path);
 }
@@ -666,194 +669,300 @@ static void screen_deo_addr(void) { rA = peek2(&dev[0x2c]); }
 
 #ifndef VOLVELLE_NO_AUDIO
 
-#define SAMPLE_FREQUENCY 44100
-#define POLYPHONY 4
-#define NOTE_PERIOD (SAMPLE_FREQUENCY * 0x4000 / 11025)
-#define ADSR_STEP (SAMPLE_FREQUENCY / 0xf)
+/* The Audio device: the four Varvara voices (pages 0x30-0x60) over
+ * unsigned 8-bit mono samples in base RAM. SolarOS adaptation of the
+ * solaros-uxn audio-device design: the mixer renders on the platform's
+ * synth worker under the host mutex; the VM thread guards voice
+ * mutations with the same lock. Pitch 60 plays one sample byte per
+ * output frame; each semitone scales the rate by 2^(1/12); the base
+ * rate is the synth stream's rate (upstream's reference emulator omits
+ * audio, so these rate semantics are the documented choice). The
+ * platform seam (uxn_platform_audio_*) lives in uxn2_core.h. */
 
-static SDL_AudioDeviceID audio_id;
+#define AUDIO_BASE 0x30U
+#define AUDIO_VOICES 4U
+#define AUDIO_FULL 255U
+#define AUDIO_HALF 128U
 
-Uint8 audio_get_vu(int instance);
-Uint16 audio_get_position(int instance);
+enum { AUDIO_ATTACK, AUDIO_DECAY, AUDIO_SUSTAIN, AUDIO_RELEASE, AUDIO_DONE };
 
 typedef struct {
-	Uint8 *addr;
-	Uint32 count, advance, period, age, a, d, s, r;
-	Uint16 i, len;
-	Sint8 volume[2];
-	Uint8 pitch, repeat;
+	Uint16 addr, length, adsr;
+	Uint8 volume, note;
+	Uint8 looping, playing, ended, finished;
+	Uint8 stage, stage_to;
+	Uint32 stage_frames;
+	Sint32 gain_q16, step_q16;
+	Uint32 position_q8;
 } UxnAudio;
 
-/* clang-format off */
+static UxnAudio audio_voices[AUDIO_VOICES];
+static Uint8 audio_used;
 
-static Uint32 advances[12] = {
-	0x80000, 0x879c8, 0x8facd, 0x9837f, 0xa1451, 0xaadc1,
-	0xb504f, 0xbfc88, 0xcb2ff, 0xd7450, 0xe411f, 0xf1a1c
-};
-
-static UxnAudio uxn_audio[POLYPHONY];
-
-/* clang-format on */
-
-static Uint32 audio0_event;
-int audio_render(int instance, Sint16 *sample, Sint16 *end);
-
-static void
-audio_callback(void *u, Uint8 *stream, int len)
-{
-	int instance, running = 0;
-	Sint16 *samples = (Sint16 *)stream;
-	USED(u);
-	SDL_memset(stream, 0, len);
-	for(instance = 0; instance < POLYPHONY; instance++)
-		running += audio_render(instance, samples, samples + len / 2);
-	if(!running)
-		SDL_PauseAudioDevice(audio_id, 1);
-}
+/* Rate multiplier per note as Q8: 2^((note-60)/12), so pitch 60 plays one
+ * sample byte per frame. */
+static const Uint16 audio_rate_lut[128] = {
+	    8,     8,     9,    10,    10,    11,    11,    12,
+	   13,    13,    14,    15,    16,    17,    18,    19,
+	   20,    21,    23,    24,    25,    27,    29,    30,
+	   32,    34,    36,    38,    40,    43,    45,    48,
+	   51,    54,    57,    60,    64,    68,    72,    76,
+	   81,    85,    91,    96,   102,   108,   114,   121,
+	  128,   136,   144,   152,   161,   171,   181,   192,
+	  203,   215,   228,   242,   256,   271,   287,   304,
+	  323,   342,   362,   384,   406,   431,   456,   483,
+	  512,   542,   575,   609,   645,   683,   724,   767,
+	  813,   861,   912,   967,  1024,  1085,  1149,  1218,
+	 1290,  1367,  1448,  1534,  1625,  1722,  1825,  1933,
+	 2048,  2170,  2299,  2435,  2580,  2734,  2896,  3069,
+	 3251,  3444,  3649,  3866,  4096,  4340,  4598,  4871,
+	 5161,  5468,  5793,  6137,  6502,  6889,  7298,  7732,
+	 8192,  8679,  9195,  9742, 10321, 10935, 11585, 12274};
 
 static void
-audio_finished_handler(int instance)
+audio_end_note(UxnAudio *v)
 {
-	SDL_Event event;
-	event.type = audio0_event + instance;
-	SDL_PushEvent(&event);
+	v->playing = 0, v->finished = 1, v->gain_q16 = 0;
 }
 
-static Sint32
-envelope(UxnAudio *c, Uint32 age)
+/* Enters the current stage, skipping zero-length ones. Leaves a running
+ * ramp (stage_frames > 0) or an ended note behind. */
+static void
+audio_stage_enter(UxnAudio *v, unsigned rate)
 {
-	if(!c->r) return 0x0888;
-	if(age < c->a) return 0x0888 * age / c->a;
-	if(age < c->d) return 0x0444 * (2 * c->d - c->a - age) / (c->d - c->a);
-	if(age < c->s) return 0x0444;
-	if(age < c->r) return 0x0444 * (c->r - age) / (c->r - c->s);
-	c->advance = 0;
-	return 0x0000;
-}
-
-int
-audio_render(int instance, Sint16 *sample, Sint16 *end)
-{
-	UxnAudio *c = &uxn_audio[instance];
-	Sint32 s;
-	if(!c->advance || !c->period) return 0;
-	while(sample < end) {
-		c->count += c->advance;
-		c->i += c->count / c->period;
-		c->count %= c->period;
-		if(c->i >= c->len) {
-			if(!c->repeat) {
-				c->advance = 0;
-				break;
-			}
-			c->i %= c->len;
+	static const Uint8 stage_target[4] = {AUDIO_FULL, AUDIO_HALF, AUDIO_HALF, 0};
+	while(v->stage <= AUDIO_RELEASE) {
+		const unsigned nib = (v->adsr >> ((3 - v->stage) * 4)) & 0xf;
+		const Uint8 target = stage_target[v->stage];
+		const Uint32 frames = (Uint32)nib * rate / 15U;
+		if(!frames) {
+			v->gain_q16 = (Sint32)target << 16, v->stage++;
+			continue;
 		}
-		s = (Sint8)(c->addr[c->i] + 0x80) * envelope(c, c->age++);
-		*sample++ += s * c->volume[0] / 0x180;
-		*sample++ += s * c->volume[1] / 0x180;
-	}
-	if(!c->advance) audio_finished_handler(instance);
-	return 1;
-}
-
-static void
-audio_start(int instance, Uint8 *d)
-{
-	UxnAudio *c = &uxn_audio[instance];
-	Uint8 pitch = d[0xf] & 0x7f;
-	Uint16 addr = peek2(d + 0xc);
-	Uint16 adsr = peek2(d + 0x8);
-	c->len = peek2(d + 0xa);
-	if(c->len > 0x10000 - addr)
-		c->len = 0x10000 - addr;
-	c->addr = &ram[addr];
-	c->volume[0] = d[0xe] >> 4;
-	c->volume[1] = d[0xe] & 0xf;
-	c->repeat = !(d[0xf] & 0x80);
-	if(pitch < 108 && c->len)
-		c->advance = advances[pitch % 12] >> (8 - pitch / 12);
-	else {
-		c->advance = 0;
+		v->stage_to = target;
+		v->stage_frames = frames;
+		v->step_q16 = (Sint32)(((Uint32)target << 16) - (Uint32)v->gain_q16) /
+			(Sint32)frames;
 		return;
 	}
-	c->a = ADSR_STEP * (adsr >> 12);
-	c->d = ADSR_STEP * (adsr >> 8 & 0xf) + c->a;
-	c->s = ADSR_STEP * (adsr >> 4 & 0xf) + c->d;
-	c->r = ADSR_STEP * (adsr >> 0 & 0xf) + c->s;
-	c->age = 0;
-	c->i = 0;
-	if(c->len <= 0x100) /* single cycle mode */
-		c->period = NOTE_PERIOD * 337 / 2 / c->len;
-	else /* sample repeat mode */
-		c->period = NOTE_PERIOD;
+	audio_end_note(v);
+	v->position_q8 = (Uint32)v->length << 8;
 }
 
 static void
-audio_play(int instance, Uint8 *d)
+audio_trigger(unsigned index)
 {
-	SDL_LockAudioDevice(audio_id);
-	audio_start(instance, d);
-	SDL_UnlockAudioDevice(audio_id);
-	SDL_PauseAudioDevice(audio_id, 0);
-}
-
-Uint8
-audio_get_vu(int instance)
-{
-	int i;
-	UxnAudio *c = &uxn_audio[instance];
-	Sint32 sum[2] = {0, 0};
-	if(!c->advance || !c->period) return 0;
-	for(i = 0; i < 2; i++) {
-		if(!c->volume[i]) continue;
-		sum[i] = 1 + envelope(c, c->age) * c->volume[i] / 0x800;
-		if(sum[i] > 0xf) sum[i] = 0xf;
+	UxnAudio *v = &audio_voices[index];
+	UxnAudio next;
+	const unsigned base = AUDIO_BASE + index * 0x10U;
+	next.addr = peek2(&dev[base + 0xc]);
+	next.length = peek2(&dev[base + 0xa]);
+	next.adsr = peek2(&dev[base + 0x8]);
+	next.volume = dev[base + 0xe];
+	next.note = dev[base + 0xf] & 0x7f;
+	next.looping = !(dev[base + 0xf] & 0x80);
+	next.ended = 0, next.finished = 0, next.stage_to = 0;
+	next.stage_frames = 0, next.step_q16 = 0;
+	next.position_q8 = 0;
+	next.gain_q16 = next.adsr ? 0 : (Sint32)AUDIO_FULL << 16;
+	next.stage = next.adsr ? AUDIO_ATTACK : AUDIO_DONE;
+	if(!next.length) {
+		/* Nothing to play: report the note as finished. */
+		next.playing = 0, next.finished = 1;
+	} else {
+		next.playing = 1;
 	}
-	return (sum[0] << 4) | sum[1];
+	*v = next;
+	audio_used = 1;
+	uxn_platform_audio_request();
 }
 
-Uint16
-audio_get_position(int instance)
+/* One mixer frame for one voice: envelope step, then sample cursor. */
+static void
+audio_voice_frame(UxnAudio *v, unsigned rate)
 {
-	return uxn_audio[instance].i;
+	if(v->stage <= AUDIO_RELEASE && !v->stage_frames)
+		audio_stage_enter(v, rate);
+	if(v->stage <= AUDIO_RELEASE) {
+		v->gain_q16 += v->step_q16;
+		if(!--v->stage_frames) {
+			v->gain_q16 = (Sint32)v->stage_to << 16;
+			v->stage++;
+			audio_stage_enter(v, rate);
+		}
+	}
+	if(v->playing && !v->ended) {
+		v->position_q8 += audio_rate_lut[v->note];
+		if(v->position_q8 >= (Uint32)v->length << 8) {
+			if(v->looping) {
+				do v->position_q8 -= (Uint32)v->length << 8;
+				while(v->position_q8 >= (Uint32)v->length << 8);
+			} else {
+				v->ended = 1;
+				if(!v->adsr) {
+					audio_end_note(v);
+				} else if(v->stage <= AUDIO_SUSTAIN) {
+					/* Sample done: release from the current gain. */
+					v->stage = AUDIO_RELEASE;
+					audio_stage_enter(v, rate);
+				}
+			}
+		}
+	}
 }
 
-/* clang-format off */
+static void
+audio_trigger_guarded(unsigned index)
+{
+	const int locked = uxn_platform_audio_lock();
+	audio_trigger(index);
+	if(locked) uxn_platform_audio_unlock();
+}
 
-static Uint8 audio_get_vu0(void) { return audio_get_vu(0); }
-static Uint8 audio_get_vu1(void) { return audio_get_vu(1); }
-static Uint8 audio_get_vu2(void) { return audio_get_vu(2); }
-static Uint8 audio_get_vu3(void) { return audio_get_vu(3); }
-static void audio_play0(void) { audio_play(0, &dev[0x30]); }
-static void audio_play1(void) { audio_play(1, &dev[0x40]); }
-static void audio_play2(void) { audio_play(2, &dev[0x50]); }
-static void audio_play3(void) { audio_play(3, &dev[0x60]); }
+/* Seeks the playback cursor to .Audio/position, as the port is r/w. Both
+ * halves of the short share this handler, matching the Screen/x pattern. */
+static void
+audio_deo_position(unsigned index)
+{
+	const int locked = uxn_platform_audio_lock();
+	const unsigned base = AUDIO_BASE + index * 0x10U;
+	UxnAudio *v = &audio_voices[index];
+	Uint32 position = peek2(&dev[base + 2]);
+	if(position > v->length) position = v->length;
+	v->position_q8 = position << 8;
+	if(locked) uxn_platform_audio_unlock();
+}
 
-/* Audio device setup, from upstream's emu_init_audio: hosts call this
-   once after SDL_Init; failures degrade to silence. */
+static void
+audio_reset(void)
+{
+	memset(audio_voices, 0, sizeof(audio_voices));
+	audio_used = 0;
+}
+
+/* DEI handlers refresh the short and return the queried byte. */
+static Uint8
+audio_dei_position(unsigned index)
+{
+	const int locked = uxn_platform_audio_lock();
+	const unsigned base = AUDIO_BASE + index * 0x10U;
+	UxnAudio *v = &audio_voices[index];
+	unsigned position = v->position_q8 >> 8;
+	if(position > v->length) position = v->length;
+	dev[base + 2] = (Uint8)(position >> 8), dev[base + 3] = (Uint8)position;
+	if(locked) uxn_platform_audio_unlock();
+	return dev[base + 2];
+}
+
+static Uint8
+audio_dei_output(unsigned index)
+{
+	const int locked = uxn_platform_audio_lock();
+	const unsigned base = AUDIO_BASE + index * 0x10U;
+	dev[base + 4] = (Uint8)(audio_voices[index].gain_q16 >> 16);
+	if(locked) uxn_platform_audio_unlock();
+	return dev[base + 4];
+}
+
+/* Mixes one block of interleaved signed 16-bit stereo PCM at the given
+ * rate. Called under the host mutex from the module's synth callback; the
+ * VM thread mutates the voices only under the same guard. The mixer reads
+ * sample bytes from base RAM concurrently with the VM thread, matching
+ * upstream's shared-ram audio thread. */
+unsigned
+uxn_audio_render(Sint16 *samples, unsigned frames, unsigned rate)
+{
+	unsigned vol_l[AUDIO_VOICES], vol_r[AUDIO_VOICES];
+	unsigned finished = 0;
+	unsigned i, f;
+	int live = 0;
+	if(!frames || !rate) return 0;
+	for(i = 0; i < AUDIO_VOICES; i++) {
+		UxnAudio *v = &audio_voices[i];
+		/* Q8 reciprocal of volume/15, so sample paths divide by nothing. */
+		vol_l[i] = (unsigned)(v->volume >> 4) * 256U / 15U;
+		vol_r[i] = (unsigned)(v->volume & 0xf) * 256U / 15U;
+		if(v->playing) live = 1;
+		if(v->finished) finished |= 1U << i;
+	}
+	if(!live) {
+		memset(samples, 0, (size_t)frames * 4U);
+		return finished;
+	}
+	for(f = 0; f < frames; f++) {
+		Sint32 left = 0, right = 0;
+		for(i = 0; i < AUDIO_VOICES; i++) {
+			UxnAudio *v = &audio_voices[i];
+			int sample = 0;
+			Sint32 gain_q8;
+			if(!v->playing) continue;
+			audio_voice_frame(v, rate);
+			if(v->playing && !v->ended)
+				sample = (int)ram[(Uint16)(v->addr + (v->position_q8 >> 8))] - 128;
+			gain_q8 = v->gain_q16 >> 8;
+			left += (sample * gain_q8 * (Sint32)vol_l[i]) >> 16;
+			right += (sample * gain_q8 * (Sint32)vol_r[i]) >> 16;
+		}
+		*samples++ = left > 32767 ? 32767 : left < -32768 ? -32768 : (Sint16)left;
+		*samples++ = right > 32767 ? 32767 : right < -32768 ? -32768 : (Sint16)right;
+	}
+	for(i = 0; i < AUDIO_VOICES; i++)
+		if(audio_voices[i].finished) finished |= 1U << i;
+	return finished;
+}
+
+unsigned
+uxn_audio_used(void)
+{
+	return audio_used;
+}
+
+/* Fires the note-end vectors of voices that finished since the last
+ * call. Call from the module event loop, never from inside a vector: the
+ * interpreter is not reentrant. */
 void
-core_audio_init(void)
+uxn_cli_audio(void)
 {
-	SDL_AudioSpec as;
-	SDL_zero(as);
-	as.freq = SAMPLE_FREQUENCY;
-	as.format = AUDIO_S16SYS;
-	as.channels = 2;
-	as.callback = audio_callback;
-	as.samples = 512;
-	as.userdata = NULL;
-	audio_id = SDL_OpenAudioDevice(NULL, 0, &as, NULL, 0);
-	if(!audio_id)
-		fprintf(stderr, "sdl_audio: %s\n", SDL_GetError());
-	audio0_event = SDL_RegisterEvents(POLYPHONY);
-	SDL_PauseAudioDevice(audio_id, 1);
+	Uint8 pending[AUDIO_VOICES];
+	unsigned i;
+	const int locked = uxn_platform_audio_lock();
+	for(i = 0; i < AUDIO_VOICES; i++)
+		pending[i] = audio_voices[i].finished, audio_voices[i].finished = 0;
+	if(locked) uxn_platform_audio_unlock();
+	for(i = 0; i < AUDIO_VOICES; i++) {
+		if(!pending[i]) continue;
+		const Uint16 vector = peek2(&dev[(Uint8)(AUDIO_BASE + i * 0x10U)]);
+		if(vector && !dev[0x0f]) uxn_eval(vector);
+	}
 }
 
-/* Maps an SDL event type to an audio instance, or -1. */
-int
-core_audio_event(Uint32 type)
+#define AUDIO_VOICE(i) \
+	static void audio##i##_deo_pitch(void) { audio_trigger_guarded(i); } \
+	static void audio##i##_deo_position(void) { audio_deo_position(i); } \
+	static Uint8 audio##i##_dei_position(void) { return audio_dei_position(i); } \
+	static Uint8 audio##i##_dei_output(void) { return audio_dei_output(i); }
+AUDIO_VOICE(0)
+AUDIO_VOICE(1)
+AUDIO_VOICE(2)
+AUDIO_VOICE(3)
+
+#else /* VOLVELLE_NO_AUDIO: weak stubs; the audio-live instance's strong
+   definitions win at link, so a prefixed second instance never clashes. */
+
+__attribute__((weak)) unsigned
+uxn_audio_render(Sint16 *samples, unsigned frames, unsigned rate)
 {
-	return type >= audio0_event && type < audio0_event + POLYPHONY ? (int)(type - audio0_event) : -1;
+	(void)samples; (void)frames; (void)rate;
+	return 0;
+}
+__attribute__((weak)) unsigned
+uxn_audio_used(void)
+{
+	return 0;
+}
+__attribute__((weak)) void
+uxn_cli_audio(void)
+{
 }
 
 #endif /* VOLVELLE_NO_AUDIO */
@@ -1613,10 +1722,12 @@ static const dei_handler dei_handlers[256] = {
 	[0x2a] = screen_dei_ry,
 	[0x2c] = screen_dei_ra,
 #ifndef VOLVELLE_NO_AUDIO
-	[0x34] = audio_get_vu0,
-	[0x44] = audio_get_vu1,
-	[0x54] = audio_get_vu2,
-	[0x64] = audio_get_vu3,
+	[0x34] = audio0_dei_output,
+	[0x44] = audio1_dei_output,
+	[0x54] = audio2_dei_output,
+	[0x64] = audio3_dei_output,
+	[0x32] = audio0_dei_position, [0x42] = audio1_dei_position,
+	[0x52] = audio2_dei_position, [0x62] = audio3_dei_position,
 #endif
 	[0xc0] = datetime_dei_y,
 	[0xc2] = datetime_dei_mon,
@@ -1651,10 +1762,10 @@ static const deo_handler deo_handlers[256] = {
 	[0x2e] = screen_deo_pixel,
 	[0x2f] = screen_deo_sprite,
 #ifndef VOLVELLE_NO_AUDIO
-	[0x3f] = audio_play0,
-	[0x4f] = audio_play1,
-	[0x5f] = audio_play2,
-	[0x6f] = audio_play3,
+	[0x32] = audio0_deo_position, [0x42] = audio1_deo_position,
+	[0x52] = audio2_deo_position, [0x62] = audio3_deo_position,
+	[0x3f] = audio0_deo_pitch, [0x4f] = audio1_deo_pitch,
+	[0x5f] = audio2_deo_pitch, [0x6f] = audio3_deo_pitch,
 #endif
 	[0x81] = controller_deo_vector,
 	[0x91] = mouse_deo_vector,

@@ -20,6 +20,12 @@ jobs:
           repository: nilseuropa/solar_os
           ref: main
           path: solar_os
+      - name: Check out the Reticulum engine headers
+        uses: actions/checkout@v4
+        with:
+          repository: vulcanlogic/solaros-reticulum
+          ref: main
+          path: solaros-reticulum
       - name: Build and run the host tests
         run: make -C tests clean test
 

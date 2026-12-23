@@ -123,7 +123,9 @@ static const solar_os_native_fs_api_v1_t fake_fs = {
 int
 main(void)
 {
-	system("rm -rf spool-rt");
+	if(system("rm -rf spool-rt") != 0) {
+		/* a missing scratch dir is fine; failure surfaces below */
+	}
 	/* The sequence counters: per-route, monotonic, eight-digit. */
 	const char *job = "id: 1\nschema: test\n\nbody\n--end--\n";
 	assert(volvelle_spool_router_test(&fake_fs, "spool-rt", "mail/imap",
