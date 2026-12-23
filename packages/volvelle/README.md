@@ -23,14 +23,13 @@ The app hosts two Uxn VMs as guest state inside one resumable session. VM #1 run
 - The per-ROM `sys/` views: the private control slots (sys/plumb, sys/ctl, sys/buzz, sys/fs/mv), the granted ui subtree, and the `sys/ctl` exec and home verbs.
 - The honest shared state files under the data root: the clock refresh with the watch word, the offline defaults for net, radio, and RNS state (the custody job owns them in steady state), the global alert mode, and the unread count for the strip.
 - The notification cadence: the `sys/buzz` actuator consumes ROM cadence requests gated by the global mode (silent suppresses, watch passes urgent and alarm) with a per-source rate window; this platform fulfills honored cadences with the visual attention pulse (an inverted strip, non-blocking). The job publishes metadata-only custody attention to the SolarOS inbox under the same gating.
+- The config blob, the theme ladder, and the E2 change wake: the host preferences persist through the `settings.blob` service (font scale, alert mode, the projection switch, the user `.theme` bytes); the theme ladder materializes the user theme, else the platform display scheme, else the HIG Day default; and the fs revision counter wakes the watched-file refresh on any storage mutation.
 - The SolarOS plumb integration, both directions: ROM-originated `sys/plumb` messages post to the plumb service, and the app registers as the `volvelle` target and delivers staged `open` requests to the owning app's root (the §6.3 contract: claim before read, applied at the app's next boot).
 - The context engine, memory-only floor: the File-device capture hook feeds the ring at the host choke points (ROMs are never instrumented), the privacy blacklist loads from `sys/context/ignore`, and the granted `sys/context/` views (focus, related, why, posture) re-mount event-driven. The observed-environment feeds supply the posture view (power posture, motion state from the IMU with hysteresis, link profile from the custody engine) and the space view (Maidenhead grid from the GNSS fix, temperature, humidity); absent services leave the keys out. The at-rest ciphertext store lands with Factotum's aead proto.
 
 ## Not implemented yet
 
-- The `sys/config/` projection switch and the E2 change wake.
 - Factotum protos beyond ed25519 and aead: dacar (capability tokens) and lxmf-paper land through the shared engine's Dacar stack; the VFS answers them `err bad-proto` meanwhile.
-- The `video_open_index2` theme ladder and `video_open_mono1` for 1-bit panels.
 - The Audio device. The platform DEFAULT omits it on constrained boards.
 
 ## Tests
