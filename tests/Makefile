@@ -77,7 +77,8 @@ app_test: app_test.c $(O)/vendor/factotum.cpp $(SRC)/volvelle_app.c $(SRC)/volve
 	$(CXX) -std=c++17 -O2 -I$(SRC) -I$(CORE) -idirafter "$(FW_INCLUDE)" -w -c $(CRYPTO)/Poly1305.cpp -o $@.crypto-poly.o
 	$(CXX) -std=c++17 -O2 -I$(SRC) -I$(CORE) -idirafter "$(FW_INCLUDE)" -w -c $(CRYPTO)/Cipher.cpp -o $@.crypto-cipher.o
 	$(CXX) -std=c++17 -O2 -I$(SRC) -I$(CORE) -idirafter "$(FW_INCLUDE)" -w -c $(CRYPTO)/Curve25519.cpp -o $@.crypto-curve.o
-	$(CXX) $@.test.o $@.fs.o $@.hal.o $@.plumb.o $@.shared.o $@.screen.o $@.statusvm.o $@.core.o $@.core-st.o $@.meta.o $@.context.o $@.strip.o $@.env.o $@.factotum.o $(addsuffix .o,$(addprefix $@.,$(CRYPTO_OBJECTS_SUFFIXES))) -o $@ -lm
+	$(CC) -std=c11 -O2 -w -I$(CORE) -idirafter "$(FW_INCLUDE)" -c platform_posix.c -o $@.posix.o
+	$(CXX) $@.test.o $@.posix.o $@.fs.o $@.hal.o $@.plumb.o $@.shared.o $@.screen.o $@.statusvm.o $@.core.o $@.core-st.o $@.meta.o $@.context.o $@.strip.o $@.env.o $@.factotum.o $(addsuffix .o,$(addprefix $@.,$(CRYPTO_OBJECTS_SUFFIXES))) -o $@ -lm
 
 test: clean all
 	./hal_test
@@ -96,5 +97,5 @@ stub_job_host.c:
 	@echo '#include "solar_os_native_job_abi.h"' > $@
 	@echo 'const solar_os_native_job_host_api_v1_t *solar_os_native_job_host_v1(void){return 0;}' >> $@
 
-audio_test: audio_test.c $(CORE)/uxn2_core.c $(CORE)/uxn2_core.h
-	$(CC) $(CPPFLAGS) $(CFLAGS) -I$(CORE) -idirafter "$(FW_INCLUDE)" -w $< -o $@
+audio_test: audio_test.c platform_posix.c $(CORE)/uxn2_core.c $(CORE)/uxn2_core.h
+	$(CC) $(CPPFLAGS) $(CFLAGS) -I$(CORE) -idirafter "$(FW_INCLUDE)" -w $< platform_posix.c -o $@

@@ -9,6 +9,14 @@
 
 #include "uxn2_core.h"
 
+/* The SolarOS component import closure: the debug tracing compiles
+ * out (the component builder closes imports to the host ABI plus the
+ * mem and str set). */
+#ifdef SOLAR_OS_COMPONENT
+#define getenv(x) ((const char *)NULL)
+#define fprintf(...) ((int)0)
+#endif
+
 #ifndef VOLVELLE_NO_AUDIO
 static void audio_reset(void);
 #endif
@@ -138,14 +146,13 @@ system_print(char *name, int r)
 static unsigned int
 system_load(const char *rom_path)
 {
-	FILE *f = fopen(rom_path, "rb");
-	if(f) {
-		unsigned int i = 0, l = fread(ram + 0x100, 0x10000 - 0x100, 1, f);
-		while(l && ++i < BANKS)
-			l = fread(ram + i * 0x10000, 0x10000, 1, f);
-		fclose(f);
-	}
-	return !!f;
+	unsigned int i = 0, l;
+	if(!uxn_platform_rom_open(rom_path)) return 0;
+	l = uxn_platform_rom_read(ram + 0x100, 0x10000 - 0x100);
+	while(l && ++i < BANKS)
+		l = uxn_platform_rom_read(ram + i * 0x10000, 0x10000);
+	uxn_platform_rom_close();
+	return 1;
 }
 
 unsigned int
@@ -1063,10 +1070,8 @@ mouse_deo_vector(void)
 #include <string.h>
 
 typedef struct {
-	union {
-		FILE *f;
-		DIR *dir;
-	} h;
+	/* the platform owns the open state (the stream, the directory
+	 * cursor); the core tracks only the mode */
 	char *filepath;
 	char *alloc; /* heap path composed with the instance root */
 	char *rel; /* the ROM-relative path (context §3.2 capture subject) */
@@ -1156,14 +1161,12 @@ core_ro_prefix(const char *prefix)
 void
 core_add_grant_root(const char *path)
 {
-	char resolved[4096];
 	if(!path || file_grants_n >= FILE_GRANTS_MAX) return;
-	if(!realpath(path, resolved)) return;
 	for(int i = 0; i < file_grants_n; i++)
-		if(!strcmp(file_grants[i], resolved)) return;
-	file_grants[file_grants_n] = malloc(strlen(resolved) + 1);
+		if(!strcmp(file_grants[i], path)) return;
+	file_grants[file_grants_n] = malloc(strlen(path) + 1);
 	if(!file_grants[file_grants_n]) return;
-	strcpy(file_grants[file_grants_n], resolved);
+	strcpy(file_grants[file_grants_n], path);
 	file_grants_n++;
 }
 
@@ -1179,47 +1182,15 @@ path_has_dotdot(const char *p)
 	return 0;
 }
 
-/* Is `resolved` inside any allowed root? Exact-root equality passes. */
+/* Resolved-path containment (SD37): the platform resolves the joined
+ * path against the bound root and checks containment, including for
+ * creation targets. Returns 1 when usable; the platform owns the root
+ * and grant set (the fs service's sandbox), so the core passes the
+ * joined path and gets the resolved absolute path back. */
 static int
-path_inside_allowed(const char *resolved)
+file_contained(const char *joined, char *resolved, size_t resolved_size)
 {
-	size_t n = strlen(resolved);
-	const char *roots[FILE_GRANTS_MAX + 1];
-	int rn = 0;
-	if(file_root_real) roots[rn++] = file_root_real;
-	for(int i = 0; i < file_grants_n && rn < FILE_GRANTS_MAX + 1; i++)
-		roots[rn++] = file_grants[i];
-	if(!rn) return 1; /* no root bound: nothing to contain (bare runner) */
-	for(int i = 0; i < rn; i++) {
-		size_t rl = strlen(roots[i]);
-		if(n == rl && !strncmp(resolved, roots[i], rl)) return 1;
-		if(n > rl && !strncmp(resolved, roots[i], rl) && resolved[rl] == '/') return 1;
-	}
-	return 0;
-}
-
-/* Resolved-path containment for a target that may not exist yet
- * (creation): realpath the longest existing ancestor and require it
- * inside an allowed root; the non-existent remainder was already
- * lexically checked (no `..`). When nothing on the path exists, the
- * root itself is the containment base. Returns 1 when usable. */
-static int
-file_contained(const char *joined)
-{
-	char resolved[4096];
-	char scratch[4096];
-	if(realpath(joined, resolved)) return path_inside_allowed(resolved);
-	size_t jl = strlen(joined);
-	if(jl >= sizeof scratch) return 0;
-	memcpy(scratch, joined, jl + 1);
-	while(*scratch) {
-		char *slash = strrchr(scratch, '/');
-		if(!slash) break;
-		*slash = 0;
-		if(realpath(scratch, resolved)) return path_inside_allowed(resolved);
-	}
-	const char *base = file_root ? file_root : ".";
-	return realpath(base, resolved) ? path_inside_allowed(resolved) : 0;
+	return uxn_platform_file_resolve(joined, resolved, resolved_size);
 }
 
 /* Synthetic namespace routing (factotum-like.md §3): registered by the
@@ -1241,20 +1212,12 @@ void
 core_set_file_root(const char *root)
 {
 	char *copy;
-	char resolved[4096];
 	/* a new working root starts a fresh grant set (the old mounts do
 	   not carry over) */
 	for(int i = 0; i < file_grants_n; i++) free(file_grants[i]);
 	file_grants_n = 0;
-	if(file_root_real) {
-		free(file_root_real);
-		file_root_real = NULL;
-	}
+	file_root_real = NULL;
 	if(!root) {
-		if(realpath(".", resolved)) {
-			file_root_real = malloc(strlen(resolved) + 1);
-			if(file_root_real) strcpy(file_root_real, resolved);
-		}
 		file_root = NULL;
 		return;
 	}
@@ -1262,9 +1225,13 @@ core_set_file_root(const char *root)
 	if(!copy) return;
 	strcpy(copy, root);
 	file_root = copy;
-	if(realpath(root, resolved)) {
-		file_root_real = malloc(strlen(resolved) + 1);
-		if(file_root_real) strcpy(file_root_real, resolved);
+	/* the platform reports the canonical root back (the fs resolve) */
+	{
+		char resolved[FILE_MAX_NAME];
+		if(uxn_platform_file_resolve(".", resolved, sizeof(resolved))) {
+			file_root_real = malloc(strlen(resolved) + 1);
+			if(file_root_real) strcpy(file_root_real, resolved);
+		}
 	}
 }
 
@@ -1319,17 +1286,14 @@ put_stat(Uint8 *dest, unsigned int *length, unsigned int len, unsigned int size,
 static unsigned int
 put_statfile(Uint8 *dest, unsigned int *length, char *pathbuf, unsigned int prefix_len, unsigned int cap, const char *basename)
 {
-	unsigned int err, dir;
-	struct stat st;
+	unsigned int size, dir;
 	Uint8 *anchor = dest;
-	char *p = pathbuf + prefix_len, *end = pathbuf + cap - 1;
-	const char *b = basename;
-	while(*b && p < end)
-		*p++ = *b++;
-	*p = 0;
-	err = stat(pathbuf, &st);
-	dir = !err && S_ISDIR(st.st_mode);
-	dest += put_stat(dest, length, 4, err ? 0 : st.st_size, err, dir);
+	(void)prefix_len; (void)cap;
+	if(!uxn_platform_file_stat(pathbuf, &size, &dir)) {
+		dest += put_stat(dest, length, 4, 0, 1, 0);
+	} else {
+		dest += put_stat(dest, length, 4, size, 0, dir);
+	}
 	dest += put_text(dest, length, "\t");
 	dest += put_text(dest, length, basename);
 	dest += put_text(dest, length, dir ? "/\n" : "\n");
@@ -1337,36 +1301,20 @@ put_statfile(Uint8 *dest, unsigned int *length, char *pathbuf, unsigned int pref
 }
 
 static unsigned int
-put_fdir(Uint8 *dest, unsigned int *length, const char *filepath, const char *relbase, DIR *dir)
+put_fdir(Uint8 *dest, unsigned int *length, const char *filepath, const char *relbase, unsigned int id)
 {
-	static char pathbuf[0x200];
 	Uint8 *p = dest, *end = dest + *length - 1;
-	struct dirent *de;
-	unsigned int prefix_len = 0;
-	char c = '/';
-	const char *fp = filepath;
-	while(*fp && prefix_len < sizeof pathbuf - 1)
-		c = *fp++, pathbuf[prefix_len++] = c;
-	if(c != '/' && prefix_len < sizeof pathbuf - 1)
-		pathbuf[prefix_len++] = '/';
-	while((de = readdir(dir)) && p < end) {
-		const char *name = de->d_name;
+	char name[FILE_MAX_NAME];
+	unsigned int size, dir;
+	(void)filepath; (void)relbase;
+	/* the platform owns the directory cursor: the scandir batches
+	   arrive entry by entry, never split mid-entry */
+	while(p < end) {
+		if(!uxn_platform_dir_entry(id, name, sizeof(name), &size, &dir))
+			break;
 		if(name[0] == '.' && (!name[1] || (name[1] == '.' && !name[2])))
 			continue;
-		/* hidden prefixes never appear in listings (SD8): test the
-		   ROM-relative joined name against the host-owned set */
-		if(relbase) {
-			static char entry[0x200];
-			size_t bl = strlen(relbase), nl = strlen(name);
-			if(bl + 1 + nl + 1 < sizeof entry) {
-				memcpy(entry, relbase, bl);
-				if(bl && relbase[bl - 1] != '/') entry[bl++] = '/';
-				memcpy(entry + bl, name, nl + 1);
-				if(file_prefix_match(file_hidden, file_hidden_n, entry))
-					continue;
-			}
-		}
-		p += put_statfile(p, length, pathbuf, prefix_len, sizeof pathbuf, name);
+		p += put_statfile(p, length, name, 0, sizeof(name), name);
 	}
 	*p = 0;
 	return p - dest;
@@ -1383,38 +1331,22 @@ is_dir_path(const char *p)
 static unsigned int
 is_dir_real(const char *p)
 {
-	struct stat st;
-	return stat(p, &st) == 0 && S_ISDIR(st.st_mode);
+	unsigned int size, dir;
+	return uxn_platform_file_stat(p, &size, &dir) && dir;
 }
 
 static unsigned int
 file_write_dir(const char *p)
 {
-	static char buf[0x200];
-	char *s = buf, *end = buf + sizeof buf - 1;
-	unsigned int ok = 1;
-	while(*p && ok && s < end) {
-		*s++ = *p;
-		if(*p++ == '/') {
-			s[-1] = '\0';
-			ok = is_dir_real(buf) || mkdir(buf, 0755) == 0;
-			s[-1] = '/';
-		}
-	}
-	return ok && !*p;
+	return uxn_platform_file_make_dirs(p);
 }
 
 static void
 file_reset(unsigned int id)
 {
-	switch(ufs[id].state) {
-	case FILE_READ:
-	case FILE_WRITE: fclose(ufs[id].h.f); break;
-	case DIR_READ: closedir(ufs[id].h.dir); break;
-	default: break;
-	}
+	if(ufs[id].state != IDLE) uxn_platform_file_close(id);
 	/* the alloc is freed by the next file_init — file_reset may run
-	   between the name write and the fopen, and the filepath still
+	   between the name write and the open, and the filepath still
 	   points at the composed path */
 	ufs[id].state = IDLE;
 }
@@ -1423,7 +1355,6 @@ static unsigned int
 file_open(unsigned int id, unsigned int want_write, Uint8 flags)
 {
 	UxnFile *u = &ufs[id];
-	struct stat st;
 	if(u->rejected) return 0;
 	if(u->synth) {
 		/* synthetic namespace: the service decides liveness */
@@ -1446,22 +1377,21 @@ file_open(unsigned int id, unsigned int want_write, Uint8 flags)
 		file_write_dir(u->filepath);
 		if(is_dir_path(u->filepath)) {
 			u->state = is_dir_real(u->filepath) ? DIR_WRITE : IDLE;
-		} else {
-			u->h.f = fopen(u->filepath, (flags & 0x01) ? "ab" : "wb");
-			if(getenv("VOLVELLE_DEBUG"))
-				fprintf(stderr, "[file_open] fopen(%s) = %p\n", u->filepath, (void *)u->h.f);
-			if(u->h.f)
-				u->state = FILE_WRITE;
+		} else if(uxn_platform_file_open_write(id, u->filepath, flags & 0x01)) {
+			u->state = FILE_WRITE;
 		}
 	} else {
 		if(u->state == FILE_READ || u->state == DIR_READ)
 			return 1;
 		file_reset(id);
-		if(stat(u->filepath, &st) == 0 && S_ISDIR(st.st_mode)) {
-			if((u->h.dir = opendir(u->filepath)))
-				u->state = DIR_READ;
-		} else if((u->h.f = fopen(u->filepath, "rb"))) {
-			u->state = FILE_READ;
+		{
+			unsigned int size, dir;
+			if(uxn_platform_file_stat(u->filepath, &size, &dir) && dir) {
+				if(uxn_platform_file_open_read(id, u->filepath))
+					u->state = DIR_READ;
+			} else if(uxn_platform_file_open_read(id, u->filepath)) {
+				u->state = FILE_READ;
+			}
 		}
 	}
 	return u->state != IDLE;
@@ -1527,39 +1457,22 @@ file_init(unsigned int id, Uint16 addr)
 	ufs[id].rejected = 0;
 	ufs[id].hidden = file_prefix_match(file_hidden, file_hidden_n, (char *)&ram[addr]);
 	ufs[id].ro = file_prefix_match(file_ro, file_ro_n, (char *)&ram[addr]);
-	if(file_root && ram[addr] != '/') {
-		size_t rl = strlen(file_root), nl = strlen((char *)&ram[addr]);
-		if(rl + 1 + nl + 1 > FILE_MAX_NAME) { /* §2.1: MAX_NAME, NUL included */
+	/* the platform resolves the joined path and contains it (SD37):
+	   the resolved absolute path replaces the composition */
+	{
+		char resolved[FILE_MAX_NAME];
+		if(!file_contained((char *)&ram[addr], resolved, sizeof(resolved))) {
 			ufs[id].rejected = 1;
 			return 0;
 		}
-		ufs[id].alloc = malloc(rl + 1 + nl + 1);
+		ufs[id].alloc = malloc(strlen(resolved) + 1);
 		if(ufs[id].alloc) {
-			memcpy(ufs[id].alloc, file_root, rl);
-			ufs[id].alloc[rl] = '/';
-			memcpy(ufs[id].alloc + rl + 1, &ram[addr], nl + 1);
+			memcpy(ufs[id].alloc, resolved, strlen(resolved) + 1);
 			ufs[id].filepath = ufs[id].alloc;
-		} else
-			ufs[id].filepath = (char *)&ram[addr];
-	} else {
-		/* no root: the name itself is the joined path — MAX_NAME still
-		   applies (§2.1: the joined path stays under 256 with NUL) */
-		if(ram[addr] != '/' && strlen((char *)&ram[addr]) + 1 > FILE_MAX_NAME) {
-			ufs[id].rejected = 1;
-			return 0;
 		}
-		ufs[id].filepath = (char *)&ram[addr];
 	}
-	/* resolved-path containment (SD37): the target must resolve inside
-	   the working root or a granted mount; checked immediately before
-	   use (file_open) — the check-and-use upgrade to openat is recorded */
-	if(!file_contained(ufs[id].filepath)) {
-		ufs[id].rejected = 1;
-		return 0;
-	}
-	return 0;
+	return ufs[id].alloc != NULL;
 }
-
 static unsigned int
 file_read(unsigned int id, Uint16 addr, unsigned int len)
 {
@@ -1576,9 +1489,9 @@ file_read(unsigned int id, Uint16 addr, unsigned int len)
 	if(!file_open(id, 0, 0))
 		return 0;
 	if(ufs[id].state == FILE_READ)
-		n = fread(dest, 1, length, ufs[id].h.f);
+		n = uxn_platform_file_read(id, (Uint8 *)dest, length);
 	else
-		n = put_fdir(dest, &length, ufs[id].filepath, ufs[id].rel, ufs[id].h.dir);
+		n = put_fdir(dest, &length, ufs[id].filepath, ufs[id].rel, id);
 	if(len > 0 && n == 0) file_reset(id);
 	/* a content read of >0 bytes is an Access (§3.2) */
 	if(n > 0 && file_capture_fn && ufs[id].rel)
@@ -1599,17 +1512,17 @@ file_write(unsigned int id, Uint16 addr, unsigned int len, Uint8 flags)
 	if(addr + len > 0x10000)
 		len = 0x10000 - addr;
 	{
-		struct stat st;
-		existed = stat(ufs[id].filepath, &st) == 0;
+		unsigned int size, dir;
+		existed = uxn_platform_file_stat(ufs[id].filepath, &size, &dir) != 0;
 	}
 	if(!file_open(id, 1, flags))
 		return 0;
 	if(ufs[id].state == FILE_WRITE) {
-		unsigned int ret = fwrite(&ram[addr], 1, len, ufs[id].h.f);
+		unsigned int ret = uxn_platform_file_write(id, &ram[addr], len);
 		/* a write is a Modify, or a Create when the file did not exist */
 		if(ret > 0 && file_capture_fn && ufs[id].rel)
 			file_capture_fn(file_capture_ud, ufs[id].rel, 1, (long)ret, existed);
-		return (ret > 0 && fflush(ufs[id].h.f) != 0) ? 0 : ret;
+		return ret;
 	}
 	return is_dir_real(ufs[id].filepath);
 }
@@ -1619,12 +1532,11 @@ file_stat(unsigned int id, Uint16 addr, unsigned int len)
 {
 	unsigned int err, dir;
 	unsigned int length = len;
-	struct stat st;
+	unsigned int size = 0;
 	if(ufs[id].filepath == 0) return 0;
 	if(ufs[id].rejected || ufs[id].hidden) /* missing semantics: the `!` fill */
 		return put_stat(&ram[addr], &length, len, 0, 1, 0);
 	if(ufs[id].synth) {
-		unsigned int size;
 		if(!file_syn) return 0;
 		length = len;
 		if(file_syn->stat(file_syn->ctx, ufs[id].filepath, &size, &dir) != 0)
@@ -1632,9 +1544,8 @@ file_stat(unsigned int id, Uint16 addr, unsigned int len)
 		if(dir) return put_stat(&ram[addr], &length, len, 0, 0, 1);
 		return put_stat(&ram[addr], &length, len, size, 0, 0);
 	}
-	err = stat(ufs[id].filepath, &st);
-	dir = !err && S_ISDIR(st.st_mode);
-	return put_stat(&ram[addr], &length, len, err ? 0 : st.st_size, err, dir);
+	err = uxn_platform_file_stat(ufs[id].filepath, &size, &dir) ? 0 : 1;
+	return put_stat(&ram[addr], &length, len, err ? 0 : size, err, err ? 0 : dir);
 }
 
 static unsigned int
@@ -1646,7 +1557,7 @@ file_delete(unsigned int id)
 		if(!file_syn) return 0;
 		return file_syn->remove ? file_syn->remove(file_syn->ctx, ufs[id].filepath) : 0;
 	}
-	return !unlink(ufs[id].filepath);
+	return uxn_platform_file_delete(ufs[id].filepath);
 }
 
 /* clang-format off */

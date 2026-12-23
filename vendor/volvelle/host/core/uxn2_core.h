@@ -14,6 +14,7 @@
 #ifndef VOLVELLE_UXN2_CORE_H
 #define VOLVELLE_UXN2_CORE_H
 
+#include <stddef.h>
 #include <stdint.h>
 
 /* second-instance symbol routing; see instance.h */
@@ -158,6 +159,24 @@ void uxn_cli_audio(void);
    for the platform and the test harness). */
 Uint8 core_dei(Uint8 port);
 void core_deo(Uint8 port, Uint8 value);
+
+/* The platform seam: the filesystem layer routes through these calls
+   (the SolarOS fs service; stateful File calls carry the device id so
+   both Varvara File devices keep independent open states). The
+   integrating module implements the seam. */
+int uxn_platform_rom_open(const char *path);
+int uxn_platform_rom_read(Uint8 *dest, unsigned len);
+void uxn_platform_rom_close(void);
+int uxn_platform_file_resolve(const char *joined, char *resolved, size_t resolved_size);
+unsigned uxn_platform_file_stat(const char *path, unsigned *size, unsigned *dir);
+unsigned uxn_platform_file_open_read(unsigned id, const char *path);
+unsigned uxn_platform_file_open_write(unsigned id, const char *path, unsigned append);
+unsigned uxn_platform_file_read(unsigned id, Uint8 *dest, unsigned len);
+unsigned uxn_platform_file_write(unsigned id, const Uint8 *src, unsigned len);
+void uxn_platform_file_close(unsigned id);
+unsigned uxn_platform_dir_entry(unsigned id, char *name, unsigned name_cap, unsigned *size, unsigned *dir);
+unsigned uxn_platform_file_delete(const char *path);
+unsigned uxn_platform_file_make_dirs(const char *path);
 
 /* Host-extension device hook: consulted only when the upstream device
    tables have no handler (ports 0xd0–0xff and other free pages). This is
