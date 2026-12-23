@@ -40,6 +40,18 @@ The CI workflow runs the host tests and the static checks on every push and pull
 
 The device-build job lands with the release planning: it needs the ESP32-S3 toolchain in CI and a matching firmware environment, and it decides how the artifacts reach a signed catalog.
 
+## Known regression, under tracing
+
+The seam port (the core's filesystem layer onto the `uxn_platform_*`
+calls) broke the launcher's File-read capture path in the smoke-app
+scenario: the context ring stays empty after the launch-contract swap,
+and the context store does not write. The single-ROM smoke scenario,
+the bare adapter, and the full suite otherwise pass. The suspect is the
+per-device directory cursor and the read-ahead interaction in the app's
+`uxn_platform_file_read`/`dir_entry`; the next session re-traces with
+the seam tracing guards and fixes the capture before the context slice
+is trusted on device.
+
 ## Recorded platform decisions
 
 - **One Reticulum stack per install.** The volvelle-spool job carries no RNS identity of its own. It loads the `messaging-reticulum` provider library and drives the same engine the solaros-reticulum worker uses. The identity lives in the SolarOS Credentials record of the `reticulum` provider instance, load-or-minted by the engine. The `/flash/volvelle/host/` store keeps no RNS identity. Starting the `reticulum` worker and `volvelle-spool` together stays a resource-ownership conflict, one engine at a time.

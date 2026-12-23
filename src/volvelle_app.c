@@ -260,22 +260,31 @@ uxn_platform_file_read(unsigned id, Uint8 *dest, unsigned len)
 	size_t read_length = 0;
 	if(!file->stream_open || !len || !fs_service) return 0;
 	/* Small reads batch through the read-ahead buffer; a storage
-	 * mutation discards it (the revision check, SD36's pin). */
-	if(len < sizeof(file->read_buffer) && fs_service->revision &&
-		fs_service->revision() != file->read_revision) {
-		file->read_revision = fs_service->revision();
-		file->read_index = 0, file->read_count = 0;
-		if(fs_service->read_at(file->path, file->offset, file->read_buffer,
-			sizeof(file->read_buffer), &file->read_count) !=
-			SOLAR_OS_NATIVE_OK)
-			file->read_count = 0;
-	} else if(len >= sizeof(file->read_buffer)) {
+	 * mutation discards it (the revision check, SD36's pin). A fs
+	 * service without the revision counter reads direct. */
+	if(len >= sizeof(file->read_buffer)) {
 		file->read_index = 0, file->read_count = 0;
 		if(fs_service->read_at(file->path, file->offset, dest, len,
 			&read_length) != SOLAR_OS_NATIVE_OK)
 			return 0;
 		file->offset += read_length;
 		return (unsigned)read_length;
+	}
+	if(!fs_service->revision) {
+		if(fs_service->read_at(file->path, file->offset, dest, len,
+			&read_length) != SOLAR_OS_NATIVE_OK)
+			return 0;
+		file->offset += read_length;
+		return (unsigned)read_length;
+	}
+	if(fs_service->revision() != file->read_revision ||
+		file->read_count - file->read_index < len) {
+		file->read_revision = fs_service->revision();
+		file->read_index = 0, file->read_count = 0;
+		if(fs_service->read_at(file->path, file->offset, file->read_buffer,
+			sizeof(file->read_buffer), &file->read_count) !=
+			SOLAR_OS_NATIVE_OK)
+			file->read_count = 0;
 	}
 	read_length = file->read_count - file->read_index;
 	if(read_length > len) read_length = len;
