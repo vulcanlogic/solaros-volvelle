@@ -70,3 +70,18 @@ Dacar stack that ships inside `messaging-reticulum` — answers
 protos, the keyring master chain, and the synthetic `factotum/` session
 layer stay intact. The crypto stack comes from `crypto/` (attermann
 CryptoLib, MIT).
+
+## The Audio device adaptation
+
+`host/core/uxn2_core.c` and `uxn2_core.h` compile through
+`patches/core-audio-solaros.patch`, applied at build time. The patch
+replaces the core's SDL audio-output section with the solaros-uxn
+audio-device design (the four Varvara voices, Q8 rate LUT, ADSR stages,
+one-shot and looping samples) behind the `uxn_platform_audio_*` seam:
+the mixer renders on the platform's synth worker under the host mutex,
+the synth session opens lazily on the first pitch write, and note-end
+vectors marshal to the module event loop through `uxn_cli_audio`. The
+patch also exports `core_dei`/`core_deo` (the device dispatch, weak in
+prefixed instances) for the platform and the test harness. The fixtures
+in `tests/audio_test.c` must match the solaros-uxn branch's audio
+fixtures assertion for assertion.
