@@ -85,3 +85,19 @@ patch also exports `core_dei`/`core_deo` (the device dispatch, weak in
 prefixed instances) for the platform and the test harness. The fixtures
 in `tests/audio_test.c` must match the solaros-uxn branch's audio
 fixtures assertion for assertion.
+
+## The filesystem layer seam
+
+The core's filesystem layer routes through the `uxn_platform_*` seam
+(the solaros-uxn seam shape): the ROM stream (`rom_open`/`rom_read`/
+`rom_close`), stateful File-device calls carrying the device id
+(`file_open_read`/`file_open_write`/`file_read`/`file_write`/`file_close`,
+plus `dir_entry` with a platform-owned cursor), `file_stat`, `file_delete`,
+`file_make_dirs`, and `file_resolve` — the resolved-path containment
+(SD37): the platform resolves the joined path against the bound root and
+contains it, so the core passes root-relative paths and gets the resolved
+absolute path back. The debug tracing compiles out under
+`SOLAR_OS_COMPONENT` (the component builder closes imports to the host ABI
+plus the mem and str set). `tests/platform_posix.c` is the bare-runner
+reference implementation of the seam over plain stdio, and the fixtures
+in `tests/audio_test.c` (and the harness stack-leak checks) run against it.
