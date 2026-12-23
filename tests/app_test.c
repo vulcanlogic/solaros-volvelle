@@ -122,6 +122,42 @@ stub_read_key(solar_os_native_foreground_key_v1_t *key, bool *available)
 }
 
 static int
+stub_audio_open(uint32_t *sample_rate, uint8_t *channels)
+{
+	*sample_rate = 44100, *channels = 2;
+	return SOLAR_OS_NATIVE_OK;
+}
+
+static void
+stub_audio_close(void)
+{
+}
+
+static int
+stub_synth_open(solar_os_native_foreground_audio_render_v1_t render, void *user,
+	size_t block_frames, uint32_t sample_rate)
+{
+	(void)render; (void)user; (void)block_frames; (void)sample_rate;
+	return SOLAR_OS_NATIVE_OK;
+}
+
+static bool
+stub_synth_lock(void)
+{
+	return true;
+}
+
+static void
+stub_synth_unlock(void)
+{
+}
+
+static void
+stub_synth_close(void)
+{
+}
+
+static int
 stub_video_dimensions(uint16_t *width, uint16_t *height)
 {
 	*width = 320, *height = 240;
@@ -322,6 +358,12 @@ test_main(void)
 		.set_exit_code = stub_set_exit_code,
 		.stop_requested = stub_stop_requested,
 		.suspend_requested = stub_suspend_requested,
+		.audio_open = stub_audio_open,
+		.audio_close = stub_audio_close,
+		.synth_open = stub_synth_open,
+		.synth_lock = stub_synth_lock,
+		.synth_unlock = stub_synth_unlock,
+		.synth_close = stub_synth_close,
 		.cooperate = stub_cooperate,
 	};
 	static const solar_os_native_fs_api_v1_t fs_table = {

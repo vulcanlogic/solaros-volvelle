@@ -152,6 +152,71 @@ static bool vm2_resident;   /* VM #2 holds guest RAM across swaps */
 static struct ContextEngine context; /* memory-only until Factotum lands */
 static char current_ctx[12]; /* "launcher" or an app slug */
 
+/* The Audio seam (the solaros-uxn audio-device design): the four
+ * Varvara voices render through the foreground synth; the session
+ * opens lazily on the first pitch write. Note-end vectors marshal to
+ * the event loop through uxn_cli_audio. A failed synth degrades to
+ * silence, never an error to the ROM. */
+static int audio_mixer_live;
+static bool audio_active, audio_unavailable;
+
+static void
+audio_render_cb(int16_t *samples, size_t frames, uint32_t sample_rate, void *user)
+{
+	(void)user;
+	uxn_audio_render((Sint16 *)samples, (unsigned)frames, sample_rate);
+}
+
+static void
+audio_open(void)
+{
+	uint32_t rate = 0;
+	uint8_t channels = 0;
+	if(audio_active || audio_unavailable || !foreground) return;
+	/* Probe the default output's rate, as the uxn module does. */
+	if(foreground->audio_open(&rate, &channels) != SOLAR_OS_NATIVE_OK ||
+		rate < 8000U || rate > 96000U || !channels || channels > 2U) {
+		audio_unavailable = true;
+		return;
+	}
+	foreground->audio_close();
+	if(foreground->synth_open(audio_render_cb, NULL,
+		(unsigned long)SOLAR_OS_SYNTH_BLOCK_FRAMES_DEFAULT, rate) !=
+		SOLAR_OS_NATIVE_OK) {
+		audio_unavailable = true;
+		return;
+	}
+	audio_active = true;
+	audio_mixer_live = 1;
+}
+
+static void
+audio_release(void)
+{
+	if(audio_active && foreground) foreground->synth_close(); /* joins callbacks */
+	audio_active = false;
+	audio_mixer_live = 0;
+}
+
+int
+uxn_platform_audio_lock(void)
+{
+	return audio_mixer_live && foreground->synth_lock && foreground->synth_lock();
+}
+
+void
+uxn_platform_audio_unlock(void)
+{
+	if(foreground && foreground->synth_unlock) foreground->synth_unlock();
+}
+
+void
+uxn_platform_audio_request(void)
+{
+	if(uxn_audio_used() && !audio_active && !audio_unavailable)
+		audio_open();
+}
+
 /* The capture hook (context.md §3.2): the core calls it on every File
  * open, with the ROM-relative path the ROM wrote. The actor is the
  * foreground ROM; excluded and blacklisted paths never become events. */
@@ -761,6 +826,7 @@ session_continue(void)
 		 * service syncs per write), close live E1 transports (ROMs see
 		 * 0x15 change to 0x00), then block. */
 		e1_close(NULL, 0);
+		audio_release();
 		held_buttons = 0;
 		dev[0x82] = 0;
 		if(foreground->suspend() != SOLAR_OS_NATIVE_OK) {
@@ -772,6 +838,7 @@ session_continue(void)
 		 * a full frame, and deliver any pending open request. */
 		volvelle_screen_invalidate(screen);
 		open_deliver();
+		audio_unavailable = false;
 		screen_reqdraw = 1;
 		controls_dispatch();
 	}
@@ -1534,6 +1601,8 @@ main(int argc, char **argv)
 			}
 		}
 		screen_update();
+		uxn_platform_audio_request();
+		uxn_cli_audio();
 		/* The strip renders in its own loop pass and the host reboots
 		 * it defensively when it halts (launcher.md §1.1). */
 		if(!single_rom) {
@@ -1552,6 +1621,7 @@ main(int argc, char **argv)
 		solar_os_native_foreground_cooperate(foreground);
 		foreground->sleep_ms(2);
 	}
+	audio_release();
 	if(factotum_service) {
 		factotum_free(factotum_service);
 		factotum_service = NULL;
