@@ -64,4 +64,28 @@ typedef struct {
 } solar_os_native_message_provider_discovery_v1_t;
 #endif
 
+/* The saved-config (settings.blob) ABI shim, the same portability
+ * pattern as the discovery shim: the firmware declaration wins. */
+#ifndef SOLAR_OS_NATIVE_SAVED_CONFIG_SERVICE
+#define SOLAR_OS_NATIVE_SAVED_CONFIG_SERVICE "settings.blob"
+#define SOLAR_OS_NATIVE_SAVED_CONFIG_ABI 1U
+typedef bool (*solar_os_native_saved_config_validate_fn)(const void *bytes, size_t size);
+typedef struct {
+	uint32_t abi_version, struct_size;
+	int (*open)(const char *name, solar_os_native_handle_t *config);
+	int (*load)(solar_os_native_handle_t config, void *bytes, size_t capacity,
+		size_t *size, solar_os_native_saved_config_validate_fn validate);
+	int (*save)(solar_os_native_handle_t config, const void *bytes, size_t size);
+	int (*close)(solar_os_native_handle_t config);
+} solar_os_native_saved_config_api_v1_t;
+static inline const solar_os_native_saved_config_api_v1_t *
+solar_os_native_saved_config_get(
+	const void *(*lookup)(const char *, uint32_t, uint32_t), uint32_t minimum_size)
+{
+	const void *api = lookup ? lookup(SOLAR_OS_NATIVE_SAVED_CONFIG_SERVICE,
+		SOLAR_OS_NATIVE_SAVED_CONFIG_ABI, minimum_size) : NULL;
+	return api;
+}
+#endif
+
 #endif

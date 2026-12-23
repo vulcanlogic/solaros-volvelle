@@ -62,6 +62,54 @@ static const solar_os_native_stream_api_v1_t *streams;
 static const solar_os_plumb_service_v1_t *plumb;
 static const solar_os_native_sensors_api_v1_t *sensors;
 static const solar_os_native_jobs_api_v1_t *jobs_service;
+static const solar_os_native_saved_config_api_v1_t *config_service;
+static solar_os_native_handle_t config_handle;
+
+/* The host preferences blob backing sys/config/ (small, NVS-backed):
+ * the font-scale step, the global alert mode, and the projection
+ * switch. One byte-preserved record; unknown sizes restore defaults. */
+struct VolvelleConfig {
+	uint8_t magic[2];   /* "VC" */
+	uint8_t font_scale; /* 0 compact, 1 standard, 2 large */
+	uint8_t alert_mode; /* 0 normal, 1 watch, 2 silent */
+	uint8_t projection; /* the messaging projection switch, DEFAULT off */
+};
+
+static struct VolvelleConfig config = {
+	.magic = {'V', 'C'}, .font_scale = 1, .alert_mode = 0, .projection = 0,
+};
+
+static const char *
+config_alert_name(void)
+{
+	switch(config.alert_mode) {
+	case 1: return "watch";
+	case 2: return "silent";
+	default: return "normal";
+	}
+}
+
+/* Loads the persisted config blob; missing, malformed, or foreign
+ * records restore defaults, never an error. */
+static void
+config_load(void)
+{
+	if(!config_service) return;
+	if(!config_handle && config_service->open("volvelle", &config_handle) !=
+		SOLAR_OS_NATIVE_OK)
+		return;
+	{
+		struct VolvelleConfig loaded;
+		size_t size = 0;
+		if(config_service->load(config_handle, &loaded, sizeof(loaded),
+			&size, NULL) != SOLAR_OS_NATIVE_OK || size < sizeof(loaded) ||
+			loaded.magic[0] != 'V' || loaded.magic[1] != 'C')
+			return;
+		if(loaded.font_scale <= 2) config.font_scale = loaded.font_scale;
+		if(loaded.alert_mode <= 2) config.alert_mode = loaded.alert_mode;
+		config.projection = loaded.projection ? 1 : 0;
+	}
+}
 static const solar_os_native_inbox_api_v1_t *inbox_service;
 static void *factotum_service; /* the Factotum agent, re-created per boot */
 /* The keystore root: pinned to internal flash (VOLVELLE_HOST_STORE).
@@ -360,13 +408,15 @@ sys_state_refresh(void)
 			20, false);
 	}
 
-	/* sys/alert (notifications.md §5): the global mode, host-maintained,
-	 * read-only to ROMs; the toggle lands with the system ROMs. */
-	if(fs_service->resolve(volume.workspace, "sys/alert", path,
-		sizeof(path)) == SOLAR_OS_NATIVE_OK) {
-		bool exists = true;
-		if(fs_service->exists) (void)fs_service->exists(path, &exists);
-		if(!exists) (void)fs_service->write(path, "mode: normal\n", 13, false);
+	/* sys/alert (notifications.md §5): the global mode from the config
+	 * blob, host-maintained, read-only to ROMs. */
+	{
+		char mode_line[32];
+		const int written = snprintf(mode_line, sizeof(mode_line),
+			"mode: %s\n", config_alert_name());
+		if(fs_service->resolve(volume.workspace, "sys/alert", path,
+			sizeof(path)) == SOLAR_OS_NATIVE_OK && written > 0)
+			(void)fs_service->write(path, mode_line, (size_t)written, false);
 	}
 
 	/* sys/notify/stat (SPEC.md §8.1): the unread count of the current
@@ -398,6 +448,61 @@ sys_state_refresh(void)
 		if(written > 0)
 			(void)fs_service->write(path, body, (size_t)written, false);
 	}
+}
+
+/* The theme ladder (app.md §5.2): first the user's .theme (the config
+ * blob), second the platform's own display scheme through text_colors,
+ * third the HIG §3 Day default (f0a4 f0a4 f0a4). Materializes into the
+ * current working root by its literal name; a change rewrites it. */
+static void
+theme_materialize(void)
+{
+	char path[SOLAR_OS_NATIVE_FS_PATH_MAX + 1];
+	uint8_t theme[6] = { 0xf0, 0xf0, 0xf0, 0xa4, 0xa4, 0xa4 };
+	/* the HIG §3 Day default: paper, ink, hairline, accent packed */
+	theme[0] = 0xf0, theme[1] = 0xf0, theme[2] = 0xf0; /* r: c0/c1 = f, c2/c3 = 0 */
+	theme[3] = 0xa4, theme[4] = 0xa4, theme[5] = 0xa4; /* g/b */
+	bool resolved = false;
+	if(fs_service->resolve(volume.workspace, ".theme", path, sizeof(path)) !=
+		SOLAR_OS_NATIVE_OK)
+		return;
+	/* second: the platform display scheme (the foreground/background
+	 * shades map onto the four indices) */
+	if(foreground->text_colors) {
+		uint16_t fg = 0, bg = 0xffff;
+		if(foreground->text_colors(&fg, &bg) == SOLAR_OS_NATIVE_OK) {
+			/* RGB565 to 4-bit-per-channel nibble pairs: the packed
+			 * bytes carry colors 0/1 (high) and 2/3 (low). */
+			const uint8_t r0 = (uint8_t)(((bg >> 11) & 0x1fu) >> 1);
+			const uint8_t g0 = (uint8_t)(((bg >> 5) & 0x3fu) >> 2);
+			const uint8_t b0 = (uint8_t)((bg & 0x1fu) >> 1);
+			const uint8_t r1 = (uint8_t)(((fg >> 11) & 0x1fu) >> 1);
+			const uint8_t g1 = (uint8_t)(((fg >> 5) & 0x3fu) >> 2);
+			const uint8_t b1 = (uint8_t)((fg & 0x1fu) >> 1);
+			theme[0] = (uint8_t)((r0 << 4) | r1);
+			theme[1] = (uint8_t)((g0 << 4) | g1);
+			theme[2] = (uint8_t)((b0 << 4) | b1);
+			/* the mid-tones sit between canvas and ink */
+			const uint8_t r2 = (uint8_t)((r0 + r1) / 2u + 2u);
+			const uint8_t g2 = (uint8_t)((g0 + g1) / 2u + 2u);
+			const uint8_t b2 = (uint8_t)((b0 + b1) / 2u + 2u);
+			theme[3] = (uint8_t)((r2 << 4) | (r2 > 7 ? r2 - 4u : r2));
+			theme[4] = (uint8_t)((g2 << 4) | (g2 > 7 ? g2 - 4u : g2));
+			theme[5] = (uint8_t)((b2 << 4) | (b2 > 7 ? b2 - 4u : b2));
+			resolved = true;
+		}
+	}
+	(void)resolved; /* the Day default stands when the scheme is absent */
+	/* the user's choice wins (the config blob carries the 6 bytes) */
+	{
+		uint8_t user_theme[6];
+		size_t size = 0;
+		if(config_service && config_handle &&
+			config_service->load(config_handle, user_theme, sizeof(user_theme),
+				&size, NULL) == SOLAR_OS_NATIVE_OK && size == 6)
+			memcpy(theme, user_theme, 6);
+	}
+	(void)fs_service->write(path, theme, sizeof(theme), false);
 }
 
 void strip_set_file_root(const char *root);
@@ -1245,6 +1350,8 @@ main(int argc, char **argv)
 		host->write_utf8(message, sizeof(message) - 1U);
 		return 1;
 	}
+	config_service = solar_os_native_saved_config_get(host->get_service,
+		SOLAR_OS_NATIVE_THROUGH(solar_os_native_saved_config_api_v1_t, close));
 	jobs_service = solar_os_native_jobs_get(host->get_service,
 		SOLAR_OS_NATIVE_THROUGH(solar_os_native_jobs_api_v1_t, find));
 	inbox_service = solar_os_native_inbox_get(host->get_service,
@@ -1272,6 +1379,8 @@ main(int argc, char **argv)
 	core_set_console_transport(&e1_transport);
 	cx_init(&context);
 	core_set_capture(context_capture, NULL);
+	config_load();
+	theme_materialize();
 	/* The keystore is pinned to internal flash (VOLVELLE_HOST_STORE);
 	 * its paths stay outside every ROM-visible tree. */
 	{
@@ -1386,6 +1495,21 @@ main(int argc, char **argv)
 		pointer_drain();
 		controls_dispatch();
 		e1_step();
+		/* the E2 change wake (SPEC.md §7.3, bounded poll): the fs
+		 * revision counter moves when anything mutated storage; the
+		 * watched files re-read only then. */
+		if(fs_service->revision) {
+			static uint32_t last_revision;
+			const uint32_t revision = fs_service->revision();
+			if(revision != last_revision) {
+				last_revision = revision;
+				config_load();
+				theme_materialize();
+				open_deliver();
+				sys_state_refresh();
+				context_mount();
+			}
+		}
 		if(context.dirty) cx_persist(&context,
 			factotum_service ? &context_aead : NULL, volume.workspace);
 		if(context.dirty) context_mount();
