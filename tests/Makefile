@@ -77,8 +77,7 @@ app_test: app_test.c $(O)/vendor/factotum.cpp $(SRC)/volvelle_app.c $(SRC)/volve
 	$(CXX) -std=c++17 -O2 -I$(SRC) -I$(CORE) -idirafter "$(FW_INCLUDE)" -w -c $(CRYPTO)/Poly1305.cpp -o $@.crypto-poly.o
 	$(CXX) -std=c++17 -O2 -I$(SRC) -I$(CORE) -idirafter "$(FW_INCLUDE)" -w -c $(CRYPTO)/Cipher.cpp -o $@.crypto-cipher.o
 	$(CXX) -std=c++17 -O2 -I$(SRC) -I$(CORE) -idirafter "$(FW_INCLUDE)" -w -c $(CRYPTO)/Curve25519.cpp -o $@.crypto-curve.o
-	$(CC) -std=c11 -O2 -w -I$(CORE) -idirafter "$(FW_INCLUDE)" -c platform_posix.c -o $@.posix.o
-	$(CXX) $@.test.o $@.posix.o $@.fs.o $@.hal.o $@.plumb.o $@.shared.o $@.screen.o $@.statusvm.o $@.core.o $@.core-st.o $@.meta.o $@.context.o $@.strip.o $@.env.o $@.factotum.o $(addsuffix .o,$(addprefix $@.,$(CRYPTO_OBJECTS_SUFFIXES))) -o $@ -lm
+		$(CXX) $@.test.o $@.fs.o $@.hal.o $@.plumb.o $@.shared.o $@.screen.o $@.statusvm.o $@.core.o $@.core-st.o $@.meta.o $@.context.o $@.strip.o $@.env.o $@.factotum.o $(addsuffix .o,$(addprefix $@.,$(CRYPTO_OBJECTS_SUFFIXES))) -o $@ -lm
 
 test: clean all
 	./hal_test

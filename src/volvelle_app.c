@@ -152,6 +152,249 @@ static bool vm2_resident;   /* VM #2 holds guest RAM across swaps */
 static struct ContextEngine context; /* memory-only until Factotum lands */
 static char current_ctx[12]; /* "launcher" or an app slug */
 
+/* The platform filesystem seam over the fs service
+ * (docs/platform_solaros.md, "File 0xa0/0xb0"). Both Varvara File
+ * devices keep independent open states here; the read-ahead buffers
+ * small reads (the read-session pin, SD36). */
+#define SEAM_READ_AHEAD 1024u
+
+typedef struct {
+	bool stream_open, dir_open;
+	uint64_t offset;
+	char path[SOLAR_OS_NATIVE_FS_PATH_MAX + 1];
+	Uint8 read_buffer[SEAM_READ_AHEAD];
+	size_t read_index, read_count;
+	uint32_t read_revision;
+} seam_file_t;
+
+static seam_file_t seam_files[2];
+static unsigned last_dir_index[2];
+static FILE *rom_stream;
+
+static const char *
+seam_resolve(const char *joined, char *resolved, size_t capacity)
+{
+	/* The core passes a path joined against its bound root, or an
+	 * absolute path it received from a grant; containment is the
+	 * fs-service sandbox (volvelle_fs_resolve). */
+	if(!volvelle_fs_resolve(&volume, joined, resolved, capacity)) return NULL;
+	return resolved;
+}
+
+int
+uxn_platform_file_resolve(const char *joined, char *resolved, size_t resolved_size)
+{
+	return seam_resolve(joined, resolved, resolved_size) != NULL;
+}
+
+unsigned
+uxn_platform_file_stat(const char *path, unsigned *size, unsigned *dir)
+{
+	char resolved[SOLAR_OS_NATIVE_FS_PATH_MAX + 1];
+	solar_os_native_fs_metadata_v1_t metadata;
+	*size = 0, *dir = 0;
+	const char *r = seam_resolve(path, resolved, sizeof(resolved));
+	if(!r || !fs_service || fs_service->stat(r, &metadata) !=
+		SOLAR_OS_NATIVE_OK)
+		return 0;
+	*size = (unsigned)metadata.bytes;
+	*dir = metadata.type == SOLAR_OS_NATIVE_FS_DIRECTORY;
+	return 1;
+}
+
+unsigned
+uxn_platform_file_open_read(unsigned id, const char *path)
+{
+	seam_file_t *file = &seam_files[id & 1];
+	char resolved[SOLAR_OS_NATIVE_FS_PATH_MAX + 1];
+	solar_os_native_fs_metadata_v1_t metadata;
+	const char *r;
+	if(!fs_service) return 0;
+	r = seam_resolve(path, resolved, sizeof(resolved));
+	if(!r) return 0;
+	file->stream_open = false, file->dir_open = false;
+	file->offset = 0, file->read_index = 0, file->read_count = 0;
+	if(fs_service->stat(r, &metadata) != SOLAR_OS_NATIVE_OK) return 0;
+	memcpy(file->path, r, strlen(r) + 1);
+	if(metadata.type == SOLAR_OS_NATIVE_FS_DIRECTORY) {
+		file->dir_open = true;
+		last_dir_index[id & 1] = 0;
+		return 1;
+	}
+	file->stream_open = true;
+	return 1;
+}
+
+unsigned
+uxn_platform_file_open_write(unsigned id, const char *path, unsigned append)
+{
+	seam_file_t *file = &seam_files[id & 1];
+	char resolved[SOLAR_OS_NATIVE_FS_PATH_MAX + 1];
+	const char *r = seam_resolve(path, resolved, sizeof(resolved));
+	if(!fs_service || !r) return 0;
+	file->stream_open = false, file->dir_open = false;
+	file->offset = 0, file->read_index = 0, file->read_count = 0;
+	if(append) {
+		solar_os_native_fs_metadata_v1_t metadata;
+		const int result = fs_service->stat(r, &metadata);
+		if(result == SOLAR_OS_NATIVE_OK) {
+			if(metadata.type != SOLAR_OS_NATIVE_FS_FILE) return 0;
+			file->offset = metadata.bytes;
+		} else if(result != SOLAR_OS_NATIVE_ERROR_NOT_FOUND)
+			return 0;
+	} else {
+		const int result = fs_service->truncate(r, 0);
+		if(result != SOLAR_OS_NATIVE_OK &&
+			result != SOLAR_OS_NATIVE_ERROR_NOT_FOUND)
+			return 0;
+	}
+	memcpy(file->path, r, strlen(r) + 1);
+	file->stream_open = true;
+	return 1;
+}
+
+unsigned
+uxn_platform_file_read(unsigned id, Uint8 *dest, unsigned len)
+{
+	seam_file_t *file = &seam_files[id & 1];
+	size_t read_length = 0;
+	if(!file->stream_open || !len || !fs_service) return 0;
+	/* Small reads batch through the read-ahead buffer; a storage
+	 * mutation discards it (the revision check, SD36's pin). */
+	if(len < sizeof(file->read_buffer) && fs_service->revision &&
+		fs_service->revision() != file->read_revision) {
+		file->read_revision = fs_service->revision();
+		file->read_index = 0, file->read_count = 0;
+		if(fs_service->read_at(file->path, file->offset, file->read_buffer,
+			sizeof(file->read_buffer), &file->read_count) !=
+			SOLAR_OS_NATIVE_OK)
+			file->read_count = 0;
+	} else if(len >= sizeof(file->read_buffer)) {
+		file->read_index = 0, file->read_count = 0;
+		if(fs_service->read_at(file->path, file->offset, dest, len,
+			&read_length) != SOLAR_OS_NATIVE_OK)
+			return 0;
+		file->offset += read_length;
+		return (unsigned)read_length;
+	}
+	read_length = file->read_count - file->read_index;
+	if(read_length > len) read_length = len;
+	if(read_length) {
+		memcpy(dest, file->read_buffer + file->read_index, read_length);
+		file->read_index += read_length;
+		file->offset += read_length;
+	}
+	return (unsigned)read_length;
+}
+
+unsigned
+uxn_platform_file_write(unsigned id, const Uint8 *src, unsigned len)
+{
+	seam_file_t *file = &seam_files[id & 1];
+	size_t written = 0;
+	if(!file->stream_open || !fs_service) return 0;
+	if(fs_service->write_at(file->path, file->offset, src, len, true,
+		&written) != SOLAR_OS_NATIVE_OK)
+		written = 0;
+	file->offset += written;
+	return (unsigned)written;
+}
+
+void
+uxn_platform_file_close(unsigned id)
+{
+	seam_file_t *file = &seam_files[id & 1];
+	file->stream_open = false, file->dir_open = false;
+	file->read_index = 0, file->read_count = 0;
+}
+
+
+unsigned
+uxn_platform_dir_entry(unsigned id, char *name, unsigned name_cap,
+	unsigned *size, unsigned *dir)
+{
+	seam_file_t *file = &seam_files[id & 1];
+	solar_os_native_fs_entry_v1_t entries[8];
+	uint32_t count = 0;
+	uint64_t cursor = 0;
+	bool more = true;
+	unsigned skipped = 0;
+	const unsigned want = last_dir_index[id & 1];
+	(void)name_cap;
+	if(!file->dir_open || !fs_service) return 0;
+	/* one entry per call; the platform keeps the position: the scan
+	 * re-runs and skips the consumed prefix (the batches never split
+	 * mid-entry) */
+	while(more) {
+		if(fs_service->scandir(file->path, cursor, 8, entries, &count,
+			&cursor, &more) != SOLAR_OS_NATIVE_OK)
+			return 0;
+		for(uint32_t i = 0; i < count; ++i) {
+			if(skipped < want) {
+				++skipped;
+				continue;
+			}
+			memcpy(name, entries[i].name, strlen(entries[i].name) + 1);
+			*size = (unsigned)entries[i].metadata.bytes;
+			*dir = entries[i].metadata.type == SOLAR_OS_NATIVE_FS_DIRECTORY;
+			++last_dir_index[id & 1];
+			return 1;
+		}
+		if(count < 8) break;
+	}
+	return 0;
+}
+
+unsigned
+uxn_platform_file_delete(const char *path)
+{
+	char resolved[SOLAR_OS_NATIVE_FS_PATH_MAX + 1];
+	const char *r = seam_resolve(path, resolved, sizeof(resolved));
+	if(!fs_service || !r) return 0;
+	return fs_service->remove(r, false) == SOLAR_OS_NATIVE_OK;
+}
+
+unsigned
+uxn_platform_file_make_dirs(const char *path)
+{
+	char resolved[SOLAR_OS_NATIVE_FS_PATH_MAX + 1];
+	char parent[SOLAR_OS_NATIVE_FS_PATH_MAX + 1];
+	char *slash;
+	const char *r = seam_resolve(path, resolved, sizeof(resolved));
+	if(!fs_service || !r) return 0;
+	slash = strrchr(resolved, '/');
+	if(!slash) return 1;
+	{
+		const size_t length = (size_t)(slash - resolved);
+		if(length >= sizeof(parent)) return 0;
+		if(length == 0) return 1;
+		memcpy(parent, resolved, length);
+		parent[length] = '\0';
+	}
+	return fs_service->mkdir(parent, true, true) == SOLAR_OS_NATIVE_OK;
+}
+
+int
+uxn_platform_rom_open(const char *path)
+{
+	if(rom_stream) fclose(rom_stream);
+	rom_stream = fopen(path, "rb");
+	return rom_stream != NULL;
+}
+
+int
+uxn_platform_rom_read(Uint8 *dest, unsigned len)
+{
+	return rom_stream ? (unsigned)fread(dest, 1, len, rom_stream) : -1;
+}
+
+void
+uxn_platform_rom_close(void)
+{
+	if(rom_stream) fclose(rom_stream);
+	rom_stream = NULL;
+}
+
 /* The Audio seam (the solaros-uxn audio-device design): the four
  * Varvara voices render through the foreground synth; the session
  * opens lazily on the first pitch write. Note-end vectors marshal to
