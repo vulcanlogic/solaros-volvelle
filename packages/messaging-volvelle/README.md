@@ -14,10 +14,10 @@ SolarOS carries a provider-neutral messaging subsystem. Volvelle registers one p
 
 ## Not implemented yet
 
-- The contact mirror: `upsert_discovered` in batch mode, one contact per peer, the 16-byte destination hash, and the one-way trust mapping.
-- The inbound message projection: `conversation_upsert` plus `publish_inbound`, with the security flags mapped from stamp state, never inflated.
-- The outbound drain: outbox peek and update, validation against the spool message grammar, provenance attachment, and forwarding.
+- The contact mirror keyed on the engine's announces: `upsert_discovered` batch mode with one contact per peer, the 16-byte destination hash, and the one-way trust mapping.
 - The runtime switch in `sys/config/`. The DEFAULT is off.
+
+The projection lives in the volvelle-spool worker (the only SolarOS-facing writer): the inbound publish with the honest security flags and the outbox drain run there through this library's class registration.
 
 ## Tests
 

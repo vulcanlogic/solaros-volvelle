@@ -20,12 +20,17 @@ The job carries no RNS stack and no identity of its own. It loads the `messaging
 
 ## Not implemented yet
 
-- The §7.6-to-RRCP bridge: the route tables that carry `spool/out/<route>/` jobs into the engine's RRCP spool and stage deliveries into `spool/in/`.
-- The propagation-node fetch windows, the TCP-side RRCP dials, and the courier sneakernet tray.
+- The transport-side custody: the propagation-node fetch windows, the TCP-side RRCP dials, and the courier sneakernet tray (the outbound jobs ride the share sync; the engine's envelope enqueue verifies at bring-up).
 - The host graph runtime on the vendored MicroFlo.
-- The contact mirror and the message projection through `messaging-volvelle`.
-- The `sys/power/stat` writer; the `sys/rns/state` and `sys/radio/state` files bootstrap honestly until the engine feeds them. The metadata-only attention publish to the SolarOS inbox is live (mode-gated, rate-limited).
+- The contact mirror keyed on the engine's announces (the destination hash); the route-alias mirror exists.
+- The `sys/power/stat` writer; the `sys/rns/state` and `sys/radio/state` files bootstrap honestly until the engine feeds them.
 - The quiet-hours schedule from `sys/clock/ctl` and the grade-0 handling.
+
+## Implemented in this slice
+
+- The spool router (the mailbox/Watch and mailbox/Publish conventions, components.md §4): per-route sequence counters in the host-managed `.seq` dotfiles, staging plus rename into `spool/in/<route>/`, and the 32-pending bound.
+- The inbound projection: staged deliveries publish through the provider channel with the security flags mapped from the stamp state (transport-secured, sender unverified until stamps land), and the attention publish rides an inserted message.
+- The outbox drain: Chat sends validate against the §7.6 grammar and forward as ordinary spool jobs, failing the delivery state honestly on nonconformance.
 
 ## Tests
 
