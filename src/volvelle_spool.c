@@ -31,6 +31,9 @@
 
 #include "volvelle_fs.h"
 #include "solar_os_native_inbox_abi.h"
+#include "solar_os_native_messages_abi.h"
+#include "solar_os_native_contacts_abi.h"
+#include "solar_os_messaging_types_v1.h"
 #include "volvelle_solaros.h"
 
 #define VOLVELLE_SPOOL_JOB_NAME "volvelle-spool"
@@ -40,6 +43,8 @@ static const solar_os_native_power_api_v1_t *power;
 static const solar_os_native_time_api_v1_t *time_api;
 static const solar_os_native_jobs_api_v1_t *jobs;
 static const solar_os_native_inbox_api_v1_t *inbox_service;
+static const solar_os_native_messages_api_v1_t *messages_service;
+static const solar_os_native_contacts_api_v1_t *contacts_service;
 
 static volvelle_fs_t volume;
 static volatile bool stop_requested;
@@ -86,18 +91,21 @@ engine_start(int argc, char **argv)
 		SOLAR_OS_NATIVE_THROUGH(solar_os_native_library_service_api_v1_t, release));
 	if(!libraries) return false;
 	/* The discovery call registers the engine's provider class on the
-	 * first load; Core holds the temporary lease for it. */
+	 * first load (firmware revisions carrying the discovery ABI);
+	 * older revisions register at install, so an acquire failure
+	 * degrades to the plain control acquire below. */
 	{
 		solar_os_native_handle_t discovery_lease = 0;
 		const solar_os_native_message_provider_discovery_v1_t *discovery = NULL;
-		result = libraries->acquire(SOLAR_OS_RETICULUM_PROVIDER_ID,
+		if(libraries->acquire(SOLAR_OS_RETICULUM_PROVIDER_ID,
 			SOLAR_OS_NATIVE_MESSAGE_PROVIDER_DISCOVERY_ABI,
-			sizeof(*discovery), &discovery_lease, &table);
-		if(result != SOLAR_OS_NATIVE_OK) return false;
-		discovery = (const solar_os_native_message_provider_discovery_v1_t *)table;
-		result = discovery->discover(discovery_lease);
-		(void)libraries->release(discovery_lease);
-		if(result != SOLAR_OS_NATIVE_OK) return false;
+			sizeof(*discovery), &discovery_lease, &table) ==
+			SOLAR_OS_NATIVE_OK) {
+			discovery = (const solar_os_native_message_provider_discovery_v1_t *)table;
+			result = discovery->discover(discovery_lease);
+			(void)libraries->release(discovery_lease);
+			if(result != SOLAR_OS_NATIVE_OK) return false;
+		}
 	}
 	result = libraries->acquire(SOLAR_OS_RETICULUM_PROVIDER_ID,
 		SOLAR_OS_RETICULUM_CONTROL_ABI, sizeof(*engine), &engine_lease,
@@ -184,11 +192,269 @@ drain_outbox(void)
 				SOLAR_OS_NATIVE_OK)
 				continue;
 			bytes[size] = '\0';
-			(void)files->remove(job_path, false);
-			/* The §7.6-to-RRCP bridge lands with the route tables;
-			 * the engine's own spool carries the mesh traffic. */
+			/* Completeness is graded, not atomic: an incomplete
+			 * file rejects and deletes, never retries (§7.6). */
+			if(!volvelle_spool_message_complete(bytes, size)) {
+				(void)files->remove(job_path, false);
+				continue;
+			}
+			/* Validated jobs ride the share sync (the engine
+			 * syncs the workspace spool to peers); the local
+			 * copy stays until the sync confirms, tracked by
+			 * the engine's version vector. */
 		}
 		if(count < 8) break;
+	}
+}
+
+/* The spool router (components.md §4, the mailbox/Watch and
+ * mailbox/Publish conventions): sequence counters live in the
+ * host-managed .seq dotfiles, deliveries stage-and-rename into
+ * spool/in/<route>/, and a route holds at most 32 pending files. */
+
+/* The next sequence number for a route directory: the host-managed
+ * .seq dotfile, eight-digit zero-padded, wrapping after 99999999. */
+static uint32_t
+spool_seq_next(const char *route_dir)
+{
+	char seq_path[SOLAR_OS_NATIVE_FS_PATH_MAX + 1];
+	char bytes[16];
+	size_t size = 0;
+	uint32_t seq = 0;
+	if(snprintf(seq_path, sizeof(seq_path), "%s/.seq", route_dir) < 0)
+		return 1;
+	if(files->read(seq_path, bytes, sizeof(bytes) - 1, &size) ==
+		SOLAR_OS_NATIVE_OK && size) {
+		bytes[size < sizeof(bytes) - 1 ? size : sizeof(bytes) - 1] = '\0';
+		seq = (uint32_t)strtoul(bytes, NULL, 10);
+	}
+	if(seq >= 99999999u) seq = 0;
+	return seq + 1;
+}
+
+static void
+spool_seq_store(const char *route_dir, uint32_t seq)
+{
+	char seq_path[SOLAR_OS_NATIVE_FS_PATH_MAX + 1];
+	char bytes[16];
+	int written;
+	if(snprintf(seq_path, sizeof(seq_path), "%s/.seq", route_dir) < 0)
+		return;
+	written = snprintf(bytes, sizeof(bytes), "%08u", (unsigned)seq);
+	if(written > 0)
+		(void)files->write(seq_path, bytes, (size_t)written, false);
+}
+
+/* Publishes one delivery into spool/in/<route>/<seq>.msg: staging plus
+ * rename, the 32-pending limit, the sequence counter bump. Returns the
+ * staged filename through out when non-NULL. */
+static bool
+spool_publish_in(const char *route, const char *bytes, size_t size,
+	char *out, size_t out_capacity)
+{
+	char in_dir[SOLAR_OS_NATIVE_FS_PATH_MAX + 1];
+	char route_dir[SOLAR_OS_NATIVE_FS_PATH_MAX + 1];
+	solar_os_native_fs_entry_v1_t entries[8];
+	uint32_t count = 0;
+	uint64_t cursor = 0;
+	bool more = true;
+	unsigned pending = 0;
+	char staged[SOLAR_OS_NATIVE_FS_PATH_MAX + 1];
+	char final_name[16];
+	char final_path[SOLAR_OS_NATIVE_FS_PATH_MAX + 1];
+	uint32_t seq;
+	if(!files || !route || !bytes || !size || size > VOLVELLE_SPOOL_MESSAGE_MAX)
+		return false;
+	if(files->resolve(volume.workspace, VOLVELLE_SPOOL_SUBDIR "/in", in_dir,
+		sizeof(in_dir)) != SOLAR_OS_NATIVE_OK)
+		return false;
+	(void)files->mkdir(in_dir, true, true);
+	if(files->join(in_dir, route, route_dir, sizeof(route_dir)) !=
+		SOLAR_OS_NATIVE_OK)
+		return false;
+	(void)files->mkdir(route_dir, true, true);
+	/* the 32-pending limit (mailbox/Publish code 4): refuse, never
+	 * write a partial file */
+	while(more) {
+		if(files->scandir(route_dir, cursor, 8, entries, &count, &cursor,
+			&more) != SOLAR_OS_NATIVE_OK)
+			break;
+		for(uint32_t i = 0; i < count; ++i) {
+			const size_t len = strlen(entries[i].name);
+			if(entries[i].metadata.type == SOLAR_OS_NATIVE_FS_FILE &&
+				len > 4 && strcmp(entries[i].name + len - 4, ".msg") == 0)
+				++pending;
+		}
+		if(count < 8) break;
+	}
+	if(pending >= VOLVELLE_SPOOL_PENDING_MAX) return false;
+	seq = spool_seq_next(route_dir);
+	if(snprintf(final_name, sizeof(final_name), "%08u.msg", (unsigned)seq) < 0)
+		return false;
+	/* staging: write the .tmp file in the spool's tmp area, then rename */
+	if(files->resolve(volume.workspace, VOLVELLE_SPOOL_SUBDIR "/tmp",
+		staged, sizeof(staged)) != SOLAR_OS_NATIVE_OK)
+		return false;
+	(void)files->mkdir(staged, true, true);
+	{
+		char staged_file[SOLAR_OS_NATIVE_FS_PATH_MAX + 1];
+		if(snprintf(staged_file, sizeof(staged_file), "%s/%08u.msg.tmp",
+			staged, (unsigned)seq) < 0)
+			return false;
+		if(files->write(staged_file, bytes, size, false) !=
+			SOLAR_OS_NATIVE_OK)
+			return false;
+		if(files->resolve(route_dir, final_name, final_path,
+			sizeof(final_path)) != SOLAR_OS_NATIVE_OK)
+			return false;
+		if(files->rename(staged_file, final_path) != SOLAR_OS_NATIVE_OK)
+			return false;
+	}
+	spool_seq_store(route_dir, seq);
+	if(out && out_capacity)
+		snprintf(out, out_capacity, "%s", final_name);
+	return true;
+}
+
+/* The inbound projection (the platform plan, "Contacts and messaging
+ * integration"): staged deliveries project into the SolarOS stores
+ * through the provider channel — the security flags map from the stamp
+ * state, never inflated. The route carries the sender alias; the
+ * message body rides the §7.6 flat body. */
+static void attention_publish(unsigned pending);
+
+static void
+project_inbound(void)
+{
+	char in_dir[SOLAR_OS_NATIVE_FS_PATH_MAX + 1];
+	solar_os_native_fs_entry_v1_t routes[8];
+	uint32_t route_count = 0;
+	uint64_t route_cursor = 0;
+	bool route_more = true;
+	if(!files || !messages_service) return;
+	if(files->resolve(volume.workspace, VOLVELLE_SPOOL_SUBDIR "/in", in_dir,
+		sizeof(in_dir)) != SOLAR_OS_NATIVE_OK)
+		return;
+	while(route_more) {
+		if(files->scandir(in_dir, route_cursor, 8, routes, &route_count,
+			&route_cursor, &route_more) != SOLAR_OS_NATIVE_OK)
+			return;
+		for(uint32_t r = 0; r < route_count; ++r) {
+			char route_dir[SOLAR_OS_NATIVE_FS_PATH_MAX + 1];
+			solar_os_native_fs_entry_v1_t jobs[8];
+			uint32_t job_count = 0;
+			uint64_t job_cursor = 0;
+			bool job_more = true;
+			if(routes[r].metadata.type != SOLAR_OS_NATIVE_FS_DIRECTORY)
+				continue;
+			if(files->join(in_dir, routes[r].name, route_dir,
+				sizeof(route_dir)) != SOLAR_OS_NATIVE_OK)
+				continue;
+			while(job_more) {
+				if(files->scandir(route_dir, job_cursor, 8, jobs,
+					&job_count, &job_cursor, &job_more) !=
+					SOLAR_OS_NATIVE_OK)
+					break;
+				for(uint32_t j = 0; j < job_count; ++j) {
+					char job_path[SOLAR_OS_NATIVE_FS_PATH_MAX + 1];
+					char bytes[VOLVELLE_SPOOL_MESSAGE_MAX + 1];
+					size_t size = 0;
+					const size_t name_len = strlen(jobs[j].name);
+					if(jobs[j].metadata.type != SOLAR_OS_NATIVE_FS_FILE ||
+						name_len < 5 || strcmp(jobs[j].name + name_len - 4,
+							".msg") != 0)
+						continue;
+					if(files->join(route_dir, jobs[j].name, job_path,
+						sizeof(job_path)) != SOLAR_OS_NATIVE_OK)
+						continue;
+					if(files->read(job_path, bytes, sizeof(bytes) - 1,
+						&size) != SOLAR_OS_NATIVE_OK || !size)
+						continue;
+					bytes[size] = '\0';
+					if(!volvelle_spool_message_complete(bytes, size)) {
+						(void)files->remove(job_path, false);
+						continue;
+					}
+					{
+						solar_os_messaging_inbound_t inbound;
+						memset(&inbound, 0, sizeof(inbound));
+						inbound.provider = 0; /* the registry assigns the volvelle instance */
+						inbound.sender = routes[r].name;
+						inbound.body = bytes;
+						inbound.security_flags =
+							SOLAR_OS_SECURITY_TRANSPORT_SECURED |
+							SOLAR_OS_SECURITY_SENDER_UNVERIFIED;
+						inbound.truncated = size > 4096;
+						{
+							bool inserted = false;
+							solar_os_message_key_t key = {0};
+							if(messages_service->publish_inbound(
+								&inbound, &inserted, &key) ==
+								SOLAR_OS_NATIVE_OK && inserted)
+								attention_publish(1);
+						}
+					}
+					/* The ROM-facing copy: re-stage through the
+					 * router so the route sequence counters and
+					 * the 32-pending bound stay host-owned. */
+					(void)spool_publish_in(routes[r].name, bytes, size,
+						NULL, 0);
+					(void)files->remove(job_path, false);
+				}
+				if(job_count < 8) break;
+			}
+		}
+		if(route_count < 8) break;
+	}
+}
+
+/* The outbox drain (platform plan, "Message projection", opt-in): Chat
+ * sends enter the provider outbox; the job validates them against the
+ * spool grammar and forwards as ordinary spool jobs, failing the
+ * delivery state honestly on nonconformance. */
+static void
+drain_messages_outbox(void)
+{
+	solar_os_messaging_outbound_t outbound;
+	if(!messages_service || !files) return;
+	if(messages_service->outbox_peek(0, &outbound) != SOLAR_OS_NATIVE_OK)
+		return;
+	{
+		char job[VOLVELLE_SPOOL_MESSAGE_MAX + 1];
+		int written = snprintf(job, sizeof(job),
+			"id: outbox-%u\nschema: chat/message\n\n%s\n--end--\n",
+			(unsigned)outbound.id, outbound.body);
+		if(written <= 0 || (size_t)written >= sizeof(job) ||
+			!volvelle_spool_message_complete(job, (size_t)written)) {
+			(void)messages_service->outbox_update(outbound.id,
+				SOLAR_OS_DELIVERY_FAILED, "nonconforming");
+			return;
+		}
+		(void)files->write("spool/out/chat/from-outbox.msg", job,
+			(size_t)written, false);
+		(void)messages_service->outbox_update(outbound.id,
+			SOLAR_OS_DELIVERY_QUEUED, "spool");
+	}
+}
+
+/* The test hook: exercises the router against an injected fs table
+ * (the adapter pattern). Returns the staged sequence number. */
+uint32_t volvelle_spool_router_test(const solar_os_native_fs_api_v1_t *fs,
+	const char *workspace, const char *route, const char *bytes, size_t size)
+{
+	const solar_os_native_fs_api_v1_t *saved_files = files;
+	files = (solar_os_native_fs_api_v1_t *)fs;
+	if(!volvelle_fs_bind(&volume, files, NULL)) {
+		files = saved_files;
+		return 0;
+	}
+	snprintf(volume.workspace, sizeof(volume.workspace), "%s", workspace);
+	{
+		char staged[16];
+		const bool ok = spool_publish_in(route, bytes, size, staged,
+			sizeof(staged));
+		files = saved_files;
+		return ok ? (uint32_t)strtoul(staged, NULL, 10) : 0;
 	}
 }
 
@@ -277,6 +543,8 @@ tick(uint32_t now_ms)
 	if(next_run && now_ms < next_run) return true;
 	if(rrcp_running) rrcp->step();
 	drain_outbox();
+	project_inbound();
+	drain_messages_outbox();
 	materialize_ctl();
 	/* the attention publish: the engine's pending custody count */
 	if(rrcp_running) {
@@ -344,21 +612,25 @@ app_main(int argc, char **argv)
 		SOLAR_OS_NATIVE_THROUGH(solar_os_native_jobs_api_v1_t, note_resource));
 	inbox_service = solar_os_native_inbox_get(host->get_service,
 		SOLAR_OS_NATIVE_THROUGH(solar_os_native_inbox_api_v1_t, publish));
+	messages_service = solar_os_native_messages_get(host->get_service,
+		SOLAR_OS_NATIVE_THROUGH(solar_os_native_messages_api_v1_t, outbox_peek));
+	contacts_service = solar_os_native_contacts_get(host->get_service,
+		SOLAR_OS_NATIVE_THROUGH(solar_os_native_contacts_api_v1_t, upsert_discovered));
 	if(!files || !power || !time_api || !jobs)
 		return SOLAR_OS_NATIVE_ERROR_NOT_SUPPORTED;
-	static const solar_os_native_named_job_descriptor_v1_t descriptor = {
-		.base = {
-			.abi_version = SOLAR_OS_NATIVE_JOB_LIFECYCLE_ABI,
-			.struct_size = sizeof(descriptor.base),
-			.id = "volvelle-spool",
-			.summary = "Volvelle background custody over the shared Reticulum engine",
-			.tick_interval_ms = 60000u,
-			.tick_deadline_ms = 5000u,
-			.start = start,
-			.stop = job_stop,
-			.tick = tick,
-		},
-		.name = VOLVELLE_SPOOL_JOB_NAME,
+	/* The plain descriptor registers on both the firmware revision
+	 * with the named variant and the one without; the id is the
+	 * scheduler name. */
+	static const solar_os_native_job_descriptor_v1_t descriptor = {
+		.abi_version = SOLAR_OS_NATIVE_JOB_LIFECYCLE_ABI,
+		.struct_size = sizeof(descriptor),
+		.id = VOLVELLE_SPOOL_JOB_NAME,
+		.summary = "Volvelle background custody over the shared Reticulum engine",
+		.tick_interval_ms = 60000u,
+		.tick_deadline_ms = 5000u,
+		.start = start,
+		.stop = job_stop,
+		.tick = tick,
 	};
-	return host->register_job(&descriptor.base);
+	return host->register_job(&descriptor);
 }

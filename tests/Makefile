@@ -1,17 +1,17 @@
 # SPDX-License-Identifier: EUPL-1.2
 CC ?= cc
 CXX ?= $(CC)
-CRYPTO := ../vendor/volvelle/crypto
-CRYPTO_OBJECTS_SUFFIXES := crypto-base crypto-hash crypto-gcm crypto-ghash crypto-gf128 crypto-aesc crypto-aes1 crypto-aes2 crypto-aes3 crypto-bc crypto-ac crypto-sha crypto-hkdf crypto-rng crypto-ed crypto-sha5 crypto-bn crypto-chacha crypto-chachap crypto-poly crypto-cipher crypto-curve
-OBJCOPY ?= objcopy
 CFLAGS ?= -std=c11 -O2 -Wall -Wextra -Werror -D_DEFAULT_SOURCE
-O := .
 SOLAROS_FIRMWARE_PROJECT_DIR ?= ../../solar_os
+O := .
 FW_INCLUDE := $(SOLAROS_FIRMWARE_PROJECT_DIR)/include
 SRC := ../src
-CORE := ../vendor/volvelle/host/core
 HOSTDIR := ../vendor/volvelle/host
-TESTS := hal_test grammar_test plumb_test fs_test env_test app_test
+CORE := ../vendor/volvelle/host/core
+CRYPTO := ../vendor/volvelle/crypto
+CRYPTO_OBJECTS_SUFFIXES := crypto-base crypto-hash crypto-gcm crypto-ghash crypto-gf128 crypto-aesc crypto-aes1 crypto-aes2 crypto-aes3 crypto-bc crypto-ac crypto-sha crypto-hkdf crypto-rng crypto-ed crypto-sha5 crypto-bn crypto-chacha crypto-chachap crypto-poly crypto-cipher crypto-curve
+TESTS := hal_test grammar_test plumb_test fs_test env_test spool_router_test app_test
+PATCH := ../patches/factotum-solaros.patch
 
 .PHONY: all test clean
 
@@ -29,32 +29,25 @@ plumb_test: plumb_test.c $(SRC)/volvelle_plumb.c $(SRC)/volvelle_plumb.h $(SRC)/
 fs_test: fs_test.c $(SRC)/volvelle_fs.c $(SRC)/volvelle_fs.h $(SRC)/volvelle_shared.c
 	$(CC) $(CPPFLAGS) $(CFLAGS) -I$(SRC) -idirafter "$(FW_INCLUDE)" $< ../src/volvelle_fs.c ../src/volvelle_shared.c -o $@
 
-test: clean all
-	./hal_test
-	./grammar_test
-	./plumb_test
-	./fs_test
-	./env_test
-	./app_test
+env_test: env_test.c $(SRC)/volvelle_env.c $(SRC)/volvelle_env.h
+	$(CC) $(CPPFLAGS) $(CFLAGS) -I$(SRC) -idirafter "$(FW_INCLUDE)" $< ../src/volvelle_env.c -o $@
 
-clean:
-	rm -f $(TESTS) $(TESTS:=.*.o) $(TESTS:=.o)
+spool_router_test: spool_router_test.c $(SRC)/volvelle_spool.c $(SRC)/volvelle_fs.c $(SRC)/volvelle_shared.c stub_job_host.c
+	$(CC) $(CPPFLAGS) $(CFLAGS) -I$(SRC) -I../../solaros-reticulum/include -idirafter "$(FW_INCLUDE)" $< ../src/volvelle_fs.c ../src/volvelle_shared.c ../src/volvelle_spool.c stub_job_host.c -o $@
 
-PATCH := ../patches/factotum-solaros.patch
-
-$(O)/vendor/factotum.cpp: ../vendor/volvelle/host/factotum.cpp ../vendor/volvelle/host/factotum.h ../patches/factotum-solaros.patch
+$(O)/vendor/factotum.cpp: ../vendor/volvelle/host/factotum.cpp ../vendor/volvelle/host/factotum.h $(PATCH)
 	@mkdir -p $(O)/vendor
 	cp ../vendor/volvelle/host/factotum.cpp ../vendor/volvelle/host/factotum.h $(O)/vendor/
 	cd $(O)/vendor && patch -p1 < ../../patches/factotum-solaros.patch
 
-app_test: app_test.c $(O)/vendor/factotum.cpp $(SRC)/volvelle_app.c $(SRC)/volvelle_fs.c $(SRC)/volvelle_hal.c $(SRC)/volvelle_plumb.c $(SRC)/volvelle_shared.c $(SRC)/volvelle_screen.c $(SRC)/volvelle_env.c $(HOSTDIR)/status_vm.c $(CORE)/uxn2_core.c
+app_test: app_test.c $(O)/vendor/factotum.cpp $(SRC)/volvelle_app.c $(SRC)/volvelle_fs.c $(SRC)/volvelle_hal.c $(SRC)/volvelle_plumb.c $(SRC)/volvelle_shared.c $(SRC)/volvelle_screen.c $(SRC)/volvelle_env.c $(HOSTDIR)/status_vm.c $(HOSTDIR)/rom_meta.c $(HOSTDIR)/context.c $(CORE)/uxn2_core.c
 	$(CC) $(CPPFLAGS) -I$(SRC) -I$(CORE) -idirafter "$(FW_INCLUDE)" -I$(HOSTDIR) -std=c11 -O2 -Wall -Wextra -Werror -D_DEFAULT_SOURCE -c $< -o $@.test.o
 	$(CC) -std=c11 -O2 -I$(SRC) -I$(CORE) -idirafter "$(FW_INCLUDE)" -w -c $(SRC)/volvelle_fs.c -o $@.fs.o
 	$(CC) -std=c11 -O2 -I$(SRC) -I$(CORE) -idirafter "$(FW_INCLUDE)" -w -c $(SRC)/volvelle_hal.c -o $@.hal.o
 	$(CC) -std=c11 -O2 -I$(SRC) -I$(CORE) -idirafter "$(FW_INCLUDE)" -w -c $(SRC)/volvelle_plumb.c -o $@.plumb.o
 	$(CC) -std=c11 -O2 -I$(SRC) -I$(CORE) -idirafter "$(FW_INCLUDE)" -w -c $(SRC)/volvelle_shared.c -o $@.shared.o
-	$(CC) -std=c11 -O2 -I$(SRC) -I$(CORE) -idirafter "$(FW_INCLUDE)" -w -c $(SRC)/volvelle_env.c -o $@.env.o
-	$(CC) -std=c11 -O2 -I$(SRC) -I$(CORE) -idirafter "$(FW_INCLUDE)" -w -I$(SRC) -I$(HOSTDIR) -I$(CORE) -idirafter "$(FW_INCLUDE)" -c $(SRC)/volvelle_screen.c -o $@.screen.o
+	$(CC) -std=c11 -O2 -I$(SRC) -I$(HOSTDIR) -I$(CORE) -idirafter "$(FW_INCLUDE)" -w -c $(SRC)/volvelle_screen.c -o $@.screen.o
+	$(CC) -std=c11 -O2 -I$(SRC) -I$(HOSTDIR) -I$(CORE) -idirafter "$(FW_INCLUDE)" -w -c $(SRC)/volvelle_env.c -o $@.env.o
 	$(CC) -std=c11 -O2 -I$(SRC) -I$(CORE) -idirafter "$(FW_INCLUDE)" -w -DVOLVELLE_NO_AUDIO -c $(CORE)/uxn2_core.c -o $@.core.o
 	$(CC) -std=c11 -O2 -I$(SRC) -I$(CORE) -idirafter "$(FW_INCLUDE)" -DVOLVELLE_INSTANCE_PREFIX=st_ -DVOLVELLE_NO_AUDIO -Dscreen_wmar2=st_screen_wmar2 -Dscreen_hmar2=st_screen_hmar2 -Ddatetime_seconds=st_datetime_seconds -w -c $(CORE)/uxn2_core.c -o $@.core-st.o
 	$(CC) -std=c11 -O2 -I$(SRC) -I$(HOSTDIR) -I$(CORE) -idirafter "$(FW_INCLUDE)" -DVOLVELLE_INSTANCE_PREFIX=st_ -DVOLVELLE_NO_AUDIO -w -c $(HOSTDIR)/status_vm.c -o $@.statusvm.o
@@ -86,5 +79,18 @@ app_test: app_test.c $(O)/vendor/factotum.cpp $(SRC)/volvelle_app.c $(SRC)/volve
 	$(CXX) -std=c++17 -O2 -I$(SRC) -I$(CORE) -idirafter "$(FW_INCLUDE)" -w -c $(CRYPTO)/Curve25519.cpp -o $@.crypto-curve.o
 	$(CXX) $@.test.o $@.fs.o $@.hal.o $@.plumb.o $@.shared.o $@.screen.o $@.statusvm.o $@.core.o $@.core-st.o $@.meta.o $@.context.o $@.strip.o $@.env.o $@.factotum.o $(addsuffix .o,$(addprefix $@.,$(CRYPTO_OBJECTS_SUFFIXES))) -o $@ -lm
 
-env_test: env_test.c $(SRC)/volvelle_env.c $(SRC)/volvelle_env.h
-	$(CC) $(CPPFLAGS) $(CFLAGS) -I$(SRC) -idirafter "$(FW_INCLUDE)" $< ../src/volvelle_env.c -o $@
+test: clean all
+	./hal_test
+	./grammar_test
+	./plumb_test
+	./fs_test
+	./env_test
+	./spool_router_test
+	./app_test
+
+clean:
+	rm -f $(TESTS) $(TESTS:=.*.o) $(TESTS:=.o)
+
+stub_job_host.c:
+	@echo '#include "solar_os_native_job_abi.h"' > $@
+	@echo 'const solar_os_native_job_host_api_v1_t *solar_os_native_job_host_v1(void){return 0;}' >> $@

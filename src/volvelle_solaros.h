@@ -8,6 +8,8 @@
 #define VOLVELLE_SOLAROS_H
 
 #include <stdbool.h>
+#include <stdint.h>
+#include "solar_os_native_service_abi.h"
 #include <stddef.h>
 #include <stdint.h>
 
@@ -48,5 +50,18 @@ bool volvelle_spool_message_complete(const char *bytes, size_t length);
 /* Lexical path containment: candidate stays inside root. Both are
  * normalized absolute paths; ".." beyond the root fails. */
 bool volvelle_path_contains(const char *root, const char *candidate);
+
+/* The messaging-library discovery ABI (the local firmware's
+ * solar_os_native_message_provider_abi.h). Older firmware revisions
+ * register library classes at install and carry no discovery table; the
+ * shim lets this module compile against both. The guard defers to the
+ * firmware's own declaration when present. */
+#ifndef SOLAR_OS_NATIVE_MESSAGE_PROVIDER_DISCOVERY_ABI
+#define SOLAR_OS_NATIVE_MESSAGE_PROVIDER_DISCOVERY_ABI 0x4d534701U
+typedef struct {
+	uint32_t abi_version, struct_size;
+	int (*discover)(solar_os_native_handle_t library_lease);
+} solar_os_native_message_provider_discovery_v1_t;
+#endif
 
 #endif
