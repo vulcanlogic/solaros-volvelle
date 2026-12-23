@@ -13,6 +13,7 @@ The app hosts two Uxn VMs as guest state inside one resumable session. VM #1 run
 - The File-device substrate over the `fs` service: per-ROM working roots, the sandbox, and the RAM-served synthetic `sys/` control-file instances.
 - The HAL key table: the arrow keys and the Alt+H, Alt+J, Alt+K, Alt+L chords to the button bits, the pagination row, the softkeys, and the verbatim delivery of the rest. `KEY_APP_EXIT` is the host intercept.
 - Frame presentation through the foreground video API with the module-derived RGB565 palette.
+- The Audio device: the four Varvara voices render through the foreground synth (the solaros-uxn audio-device design; the lazy session open, the host-mutex mixer, and the note-end vectors). A failed synth degrades to silence.
 - The E1 Console transport over `stream.tcp` for the allowlisted `nc <host> <port>` requests, with the one-stream-per-VM rule.
 - The `sys/plumb` seam to the SolarOS plumb service, with the workspace-rooted path translation and the containment check.
 - Factotum over the synthetic `factotum/` namespace: the per-VM session layer (clone, ctl, data) with the ed25519 and aead protos, and the keystore on internal flash (the aead master chain, the namespace salt, and the stamp-authority signing seed; no RNS identity — that lives in the shared engine's Credentials record).
@@ -30,7 +31,7 @@ The app hosts two Uxn VMs as guest state inside one resumable session. VM #1 run
 ## Not implemented yet
 
 - Factotum protos beyond ed25519 and aead: dacar (capability tokens) and lxmf-paper land through the shared engine's Dacar stack; the VFS answers them `err bad-proto` meanwhile.
-- The Audio device. The platform DEFAULT omits it on constrained boards.
+
 
 ## Tests
 
