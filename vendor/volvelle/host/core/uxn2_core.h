@@ -154,6 +154,11 @@ unsigned uxn_audio_render(Sint16 *samples, unsigned frames, unsigned rate);
 unsigned uxn_audio_used(void);
 void uxn_cli_audio(void);
 
+/* The exported device dispatch (the same table the interpreter uses,
+   for the platform and the test harness). */
+Uint8 core_dei(Uint8 port);
+void core_deo(Uint8 port, Uint8 value);
+
 /* Host-extension device hook: consulted only when the upstream device
    tables have no handler (ports 0xd0–0xff and other free pages). This is
    where the test harness (AgentTest 0xd0) plugs in, and later the Volvelle

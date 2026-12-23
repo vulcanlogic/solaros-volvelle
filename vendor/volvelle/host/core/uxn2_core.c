@@ -1762,8 +1762,10 @@ static const deo_handler deo_handlers[256] = {
 	[0x2e] = screen_deo_pixel,
 	[0x2f] = screen_deo_sprite,
 #ifndef VOLVELLE_NO_AUDIO
-	[0x32] = audio0_deo_position, [0x42] = audio1_deo_position,
-	[0x52] = audio2_deo_position, [0x62] = audio3_deo_position,
+	[0x32] = audio0_deo_position, [0x33] = audio0_deo_position,
+	[0x42] = audio1_deo_position, [0x43] = audio1_deo_position,
+	[0x52] = audio2_deo_position, [0x53] = audio2_deo_position,
+	[0x62] = audio3_deo_position, [0x63] = audio3_deo_position,
 	[0x3f] = audio0_deo_pitch, [0x4f] = audio1_deo_pitch,
 	[0x5f] = audio2_deo_pitch, [0x6f] = audio3_deo_pitch,
 #endif
@@ -1791,6 +1793,7 @@ emu_dei(const Uint8 port)
 	return dev[port];
 }
 
+
 static inline void
 emu_deo(const Uint8 port, const Uint8 value)
 {
@@ -1800,6 +1803,20 @@ emu_deo(const Uint8 port, const Uint8 value)
 	dev[port] = value;
 	if(h) h();
 	if(core_ext_deo) core_ext_deo(port, value);
+}
+
+/* Exported device dispatch for the platform and the test harness: the
+ * same table the interpreter uses, without running the VM. */
+__attribute__((weak)) Uint8
+core_dei(Uint8 port)
+{
+	return emu_dei(port);
+}
+
+__attribute__((weak)) void
+core_deo(Uint8 port, Uint8 value)
+{
+	emu_deo(port, value);
 }
 
 /* clang-format off */

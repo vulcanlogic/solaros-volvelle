@@ -10,7 +10,7 @@ HOSTDIR := ../vendor/volvelle/host
 CORE := ../vendor/volvelle/host/core
 CRYPTO := ../vendor/volvelle/crypto
 CRYPTO_OBJECTS_SUFFIXES := crypto-base crypto-hash crypto-gcm crypto-ghash crypto-gf128 crypto-aesc crypto-aes1 crypto-aes2 crypto-aes3 crypto-bc crypto-ac crypto-sha crypto-hkdf crypto-rng crypto-ed crypto-sha5 crypto-bn crypto-chacha crypto-chachap crypto-poly crypto-cipher crypto-curve
-TESTS := hal_test grammar_test plumb_test fs_test env_test spool_router_test app_test
+TESTS := hal_test grammar_test plumb_test fs_test env_test spool_router_test audio_test app_test
 PATCH := ../patches/factotum-solaros.patch
 
 .PHONY: all test clean
@@ -86,6 +86,7 @@ test: clean all
 	./fs_test
 	./env_test
 	./spool_router_test
+	./audio_test
 	./app_test
 
 clean:
@@ -94,3 +95,6 @@ clean:
 stub_job_host.c:
 	@echo '#include "solar_os_native_job_abi.h"' > $@
 	@echo 'const solar_os_native_job_host_api_v1_t *solar_os_native_job_host_v1(void){return 0;}' >> $@
+
+audio_test: audio_test.c $(CORE)/uxn2_core.c $(CORE)/uxn2_core.h
+	$(CC) $(CPPFLAGS) $(CFLAGS) -I$(CORE) -idirafter "$(FW_INCLUDE)" -w $< -o $@
