@@ -53,6 +53,10 @@ void volvelle_screen_strip(volvelle_screen_t *screen, bool visible);
  * this copies the strip rows and the pane into the composite. */
 bool volvelle_screen_present(volvelle_screen_t *screen);
 
+/* Requests a visual attention pulse: the strip inverts for the given
+ * duration (the no-actuator fulfillment, notifications.md §6). */
+void volvelle_screen_pulse(volvelle_screen_t *screen, unsigned ms);
+
 /* Re-opens the device after resume or a palette change. */
 void volvelle_screen_invalidate(volvelle_screen_t *screen);
 

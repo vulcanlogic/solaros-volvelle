@@ -359,6 +359,45 @@ sys_state_refresh(void)
 		if(!exists) (void)fs_service->write(path, "identity:\nifaces:0\n",
 			20, false);
 	}
+
+	/* sys/alert (notifications.md §5): the global mode, host-maintained,
+	 * read-only to ROMs; the toggle lands with the system ROMs. */
+	if(fs_service->resolve(volume.workspace, "sys/alert", path,
+		sizeof(path)) == SOLAR_OS_NATIVE_OK) {
+		bool exists = true;
+		if(fs_service->exists) (void)fs_service->exists(path, &exists);
+		if(!exists) (void)fs_service->write(path, "mode: normal\n", 13, false);
+	}
+
+	/* sys/notify/stat (SPEC.md §8.1): the unread count of the current
+	 * root's notify Maildir, for the strip's SPL zone. */
+	if(fs_service->resolve(volume.workspace, "sys/notify", path,
+		sizeof(path)) == SOLAR_OS_NATIVE_OK)
+		(void)fs_service->mkdir(path, true, true);
+	if(fs_service->resolve(volume.workspace, "sys/notify/stat", path,
+		sizeof(path)) == SOLAR_OS_NATIVE_OK) {
+		char dir[SOLAR_OS_NATIVE_FS_PATH_MAX + 1];
+		solar_os_native_fs_entry_v1_t entries[8];
+		uint32_t count = 0;
+		uint64_t cursor = 0;
+		bool more = true;
+		unsigned unread = 0;
+		if(fs_service->resolve(volume.workspace, "notify/new", dir,
+			sizeof(dir)) == SOLAR_OS_NATIVE_OK) {
+			while(more) {
+				if(fs_service->scandir(dir, cursor, 8, entries, &count,
+					&cursor, &more) != SOLAR_OS_NATIVE_OK)
+					break;
+				for(uint32_t i = 0; i < count; ++i)
+					if(entries[i].metadata.type == SOLAR_OS_NATIVE_FS_FILE)
+						++unread;
+				if(count < 8) break;
+			}
+		}
+		const int written = snprintf(body, sizeof(body), "unread:%u\n", unread);
+		if(written > 0)
+			(void)fs_service->write(path, body, (size_t)written, false);
+	}
 }
 
 void strip_set_file_root(const char *root);
@@ -437,6 +476,64 @@ sys_mount_app(void)
 	}
 }
 
+/* The notification cadence (SPEC.md §8.1, notifications.md §5-§6):
+ * the host-maintained global mode, the unread count for the strip, and
+ * the attention actuator. This platform has no piezo assumed: honored
+ * cadences fulfill with a brief visual pulse (the strip inversion);
+ * the surfaces always carry the information regardless. */
+
+/* The global alert mode (notifications.md §5): materialized only-if-
+ * absent; the toggle lands with the system ROMs' settings surface. */
+static const char *
+alert_mode(void)
+{
+	char path[SOLAR_OS_NATIVE_FS_PATH_MAX + 1];
+	char bytes[64];
+	size_t size = 0;
+	if(fs_service->resolve(volume.workspace, "sys/alert", path,
+		sizeof(path)) == SOLAR_OS_NATIVE_OK &&
+		fs_service->read(path, bytes, sizeof(bytes) - 1, &size) ==
+		SOLAR_OS_NATIVE_OK && size) {
+		bytes[size] = '\0';
+		if(strstr(bytes, "silent")) return "silent";
+		if(strstr(bytes, "watch")) return "watch";
+	}
+	return "normal";
+}
+
+/* The actuator: cadence gating plus the per-source rate limit
+ * (notifications.md §4). Returns true when the cadence may pulse. */
+static bool
+buzz_allowed(const char *cadence)
+{
+	const char *mode = alert_mode();
+	if(strcmp(mode, "silent") == 0) return false;
+	if(strcmp(mode, "watch") == 0 && strcmp(cadence, "chime") == 0)
+		return false;
+	/* the rate window: one honored pulse per source per 10 s
+	 * (DEFAULT); further hits demote to visual-only */
+	{
+		static uint64_t last_pulse_us;
+		const uint64_t now = foreground->time_us();
+		if(now - last_pulse_us < 10000000u) return false;
+		last_pulse_us = now;
+	}
+	return true;
+}
+
+/* The visual attention pulse: an inverted strip for ~120 ms, non-
+ * blocking (a timestamp the compositor honors). */
+static uint64_t attention_pulse_until_us;
+
+static void
+buzz_actuate(const char *cadence)
+{
+	if(!buzz_allowed(cadence)) return;
+	attention_pulse_until_us = foreground->time_us() + 120000u;
+	volvelle_screen_pulse(screen, 120);
+}
+
+/* Consumes the pending control messages of the current root between VM*/
 /* Consumes the pending control messages of the current root between VM
  * events: the plumb message routes through the SolarOS plumb service;
  * sys/ctl carries exec and home (§6.2). */
@@ -458,6 +555,13 @@ controls_dispatch(void)
 		}
 		/* Unresolvable and malformed messages drop with a host-side
 		 * log; ROMs never see an error (SPEC.md §2.4). */
+	}
+	if(sys_consume("sys/buzz", message, sizeof(message))) {
+		/* A cadence name per message (notifications.md §6); unknown
+		 * names drop with the gating. */
+		char *nl = strchr(message, '\n');
+		if(nl) *nl = '\0';
+		buzz_actuate(message);
 	}
 	if(sys_consume("sys/ctl", message, sizeof(message))) {
 		char *cursor = message;

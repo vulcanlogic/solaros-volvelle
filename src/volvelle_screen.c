@@ -13,6 +13,7 @@ static const solar_os_native_foreground_api_v1_t *screen_bound;
 
 struct volvelle_screen {
 	const solar_os_native_foreground_api_v1_t *foreground;
+	uint64_t pulse_until_us; /* the attention pulse window */
 	bool video_open_done;
 	int video_w, video_h;
 	int pane_w, pane_h;
@@ -111,6 +112,14 @@ volvelle_screen_strip(volvelle_screen_t *screen, bool visible)
 }
 
 void
+volvelle_screen_pulse(volvelle_screen_t *screen, unsigned ms)
+{
+	if(!screen || !screen->foreground) return;
+	screen->pulse_until_us = screen->foreground->time_us() +
+		(uint64_t)ms * 1000u;
+}
+
+void
 volvelle_screen_invalidate(volvelle_screen_t *screen)
 {
 	if(screen) screen->video_open_done = false;
@@ -155,11 +164,14 @@ volvelle_screen_present(volvelle_screen_t *screen)
 	if(screen->strip_visible && svm_pixels()) {
 		const int strip_h = VOLVELLE_STATUS_H;
 		const int strip_w = svm_width() < screen->pane_w ? svm_width() : screen->pane_w;
+		const bool pulse = screen->foreground->time_us() <
+			screen->pulse_until_us;
 		for(int y = 0; y < strip_h; ++y) {
 			uint8_t *dst = screen->surface + (size_t)y * screen->pane_w;
 			const uint32_t *src = svm_pixels() + (size_t)y * svm_width();
 			for(int x = 0; x < strip_w; ++x)
-				dst[x] = (uint8_t)(src[x] & 0xffu);
+				dst[x] = pulse ? (uint8_t)~src[x]
+					: (uint8_t)(src[x] & 0xffu);
 			for(int x = strip_w; x < screen->pane_w; ++x)
 				dst[x] = (uint8_t)(screen->palette_rgb565[0] & 0xffu);
 		}

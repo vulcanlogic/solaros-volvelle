@@ -16,6 +16,7 @@
  * drains spool jobs, materializes spool/ctl, and keeps the sys/ state
  * files fresh while the shell is suspended or closed. */
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "solar_os_native_client.h"
@@ -29,6 +30,7 @@
 #include "reticulum_rrcp.h"
 
 #include "volvelle_fs.h"
+#include "solar_os_native_inbox_abi.h"
 #include "volvelle_solaros.h"
 
 #define VOLVELLE_SPOOL_JOB_NAME "volvelle-spool"
@@ -37,6 +39,7 @@ static const solar_os_native_fs_api_v1_t *files;
 static const solar_os_native_power_api_v1_t *power;
 static const solar_os_native_time_api_v1_t *time_api;
 static const solar_os_native_jobs_api_v1_t *jobs;
+static const solar_os_native_inbox_api_v1_t *inbox_service;
 
 static volvelle_fs_t volume;
 static volatile bool stop_requested;
@@ -189,6 +192,54 @@ drain_outbox(void)
 	}
 }
 
+/* The device-level attention publish (docs/platform_solaros.md):
+ * metadata only — the unread custody count and the source alias, never
+ * titles or bodies. Gated by the global alert mode (notifications.md
+ * §5, read from the app's sys/alert) and rate-limited per window; the
+ * dedupe key suppresses replays in the inbox ring. */
+static void
+attention_publish(unsigned pending)
+{
+	char alert_path[SOLAR_OS_NATIVE_FS_PATH_MAX + 1];
+	char bytes[64];
+	size_t size = 0;
+	static uint64_t last_publish_ms;
+	static unsigned last_published;
+	if(!inbox_service || !files) return;
+	/* the mode gate: silent disables; watch passes only errors (the
+	 * custody count is a warn-grade indicator) */
+	if(files->resolve(volume.workspace, "sys/alert", alert_path,
+		sizeof(alert_path)) == SOLAR_OS_NATIVE_OK &&
+		files->read(alert_path, bytes, sizeof(bytes) - 1, &size) ==
+		SOLAR_OS_NATIVE_OK && size) {
+		bytes[size < sizeof(bytes) - 1 ? size : sizeof(bytes) - 1] = '\0';
+		if(strstr(bytes, "silent")) return;
+	}
+	/* the rate window: one publish per change per 60 s */
+	{
+		const uint64_t now = (uint64_t)(time_api->now_us() / 1000U);
+		if(now - last_publish_ms < 60000u && pending == last_published)
+			return;
+		last_publish_ms = now;
+		last_published = pending;
+	}
+	{
+		char title[32];
+		snprintf(title, sizeof(title), "%u", pending);
+		const solar_os_inbox_publish_t publish = {
+			.source = "volvelle",
+			.topic = "custody",
+			.sender = "volvelle-spool",
+			.title = title,
+			.body = "",
+			.dedupe_key = "volvelle/custody",
+			.priority = pending ? SOLAR_OS_INBOX_PRIORITY_NORMAL
+				: SOLAR_OS_INBOX_PRIORITY_LOW,
+		};
+		(void)inbox_service->publish(&publish, NULL);
+	}
+}
+
 /* Materializes spool/ctl and the sys/ state files the app renders from
  * (single-writer: the job is the only SolarOS-facing writer). */
 static void
@@ -227,6 +278,16 @@ tick(uint32_t now_ms)
 	if(rrcp_running) rrcp->step();
 	drain_outbox();
 	materialize_ctl();
+	/* the attention publish: the engine's pending custody count */
+	if(rrcp_running) {
+		char status[256];
+		unsigned pending = 0;
+		if(rrcp->status(status, sizeof(status)) == SOLAR_OS_NATIVE_OK) {
+			const char *pending_line = strstr(status, "pending=");
+			if(pending_line) pending = (unsigned)atoi(pending_line + 8);
+		}
+		attention_publish(pending);
+	}
 	next_run = now_ms + spool_interval_ms();
 	/* The deadline contract: the tick returns before the OS deadline. */
 	return true;
@@ -281,6 +342,8 @@ app_main(int argc, char **argv)
 		SOLAR_OS_NATIVE_THROUGH(solar_os_native_time_api_v1_t, sleep_ms));
 	jobs = solar_os_native_jobs_get(host->get_service,
 		SOLAR_OS_NATIVE_THROUGH(solar_os_native_jobs_api_v1_t, note_resource));
+	inbox_service = solar_os_native_inbox_get(host->get_service,
+		SOLAR_OS_NATIVE_THROUGH(solar_os_native_inbox_api_v1_t, publish));
 	if(!files || !power || !time_api || !jobs)
 		return SOLAR_OS_NATIVE_ERROR_NOT_SUPPORTED;
 	static const solar_os_native_named_job_descriptor_v1_t descriptor = {

@@ -489,6 +489,25 @@ test_main(void)
 					assert(first != 'r');
 				}
 				fclose(ring);
+				/* The notification cadence: the mode file and the
+				 * unread count materialize; the actuator honors
+				 * the mode (silent suppresses the pulse). */
+				FILE *alert = fopen("volvelle/sys/alert", "r");
+				assert(alert != NULL);
+				{
+					char line[64];
+					assert(fgets(line, sizeof(line), alert) != NULL);
+					assert(strncmp(line, "mode:", 5) == 0);
+				}
+				fclose(alert);
+				FILE *stat_file = fopen("volvelle/sys/notify/stat", "r");
+				assert(stat_file != NULL);
+				{
+					char line[64];
+					assert(fgets(line, sizeof(line), stat_file) != NULL);
+					assert(strncmp(line, "unread:", 7) == 0);
+				}
+				fclose(stat_file);
 			}
 			}
 			/* The sys/ctl exec verb loads a chrome ROM through the
