@@ -24,7 +24,7 @@ The job carries no RNS stack and no identity of its own. It loads the `messaging
 - The propagation-node fetch windows, the TCP-side RRCP dials, and the courier sneakernet tray.
 - The host graph runtime on the vendored MicroFlo.
 - The contact mirror and the message projection through `messaging-volvelle`.
-- The `sys/power/stat` writer; the `sys/rns/state` and `sys/radio/state` files bootstrap honestly until the engine feeds them.
+- The `sys/power/stat` writer; the `sys/rns/state` and `sys/radio/state` files bootstrap honestly until the engine feeds them. The metadata-only attention publish to the SolarOS inbox is live (mode-gated, rate-limited).
 - The quiet-hours schedule from `sys/clock/ctl` and the grade-0 handling.
 
 ## Tests
