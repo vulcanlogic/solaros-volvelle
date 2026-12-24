@@ -30,6 +30,9 @@ The app hosts two Uxn VMs as guest state inside one resumable session. VM #1 run
 
 ## Not implemented yet
 
+- The device artifact's build: the component builder closes the app's
+  imports to the SolarOS host ABI plus the mem and str set, and the app
+  layer still calls the C library directly (see `docs/bring-up.md`).
 - Factotum protos beyond ed25519 and aead: dacar (capability tokens) and lxmf-paper land through the shared engine's Dacar stack; the VFS answers them `err bad-proto` meanwhile.
 
 
