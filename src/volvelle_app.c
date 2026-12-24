@@ -140,6 +140,7 @@ static const struct CxAead context_aead = {
 	.open = context_aead_open,
 };
 static const solar_os_native_power_api_v1_t *power;
+static const solar_os_native_time_api_v1_t *time_service;
 static bool context_moving;
 
 static volvelle_fs_t volume;
@@ -1675,6 +1676,8 @@ main(int argc, char **argv)
 		SOLAR_OS_NATIVE_THROUGH(solar_os_native_jobs_api_v1_t, find));
 	inbox_service = solar_os_native_inbox_get(host->get_service,
 		SOLAR_OS_NATIVE_THROUGH(solar_os_native_inbox_api_v1_t, snapshot));
+	time_service = solar_os_native_time_get(host->get_service,
+		SOLAR_OS_NATIVE_THROUGH(solar_os_native_time_api_v1_t, now_us));
 	sensors = solar_os_native_sensors_get(host->get_service,
 		SOLAR_OS_NATIVE_THROUGH(solar_os_native_sensors_api_v1_t, gnss_status));
 	/* Optional services: plumb (the dispatcher branch), inbox. Their
