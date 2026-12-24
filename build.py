@@ -76,29 +76,7 @@ SOURCES = {
         "vendor/volvelle/host/rom_meta.c",
         "vendor/volvelle/host/context.c",
         "src/volvelle_strip.c",
-        "vendor/volvelle/host/factotum.cpp",
-        "vendor/volvelle/crypto/Crypto.cpp",
-        "vendor/volvelle/crypto/Hash.cpp",
-        "vendor/volvelle/crypto/GCM.cpp",
-        "vendor/volvelle/crypto/GHASH.cpp",
-        "vendor/volvelle/crypto/GF128.cpp",
-        "vendor/volvelle/crypto/AESCommon.cpp",
-        "vendor/volvelle/crypto/AES128.cpp",
-        "vendor/volvelle/crypto/AES256.cpp",
-        "vendor/volvelle/crypto/AES192.cpp",
-        "vendor/volvelle/crypto/BlockCipher.cpp",
-        "vendor/volvelle/crypto/AuthenticatedCipher.cpp",
-        "vendor/volvelle/crypto/SHA256.cpp",
-        "vendor/volvelle/crypto/HKDF.cpp",
-        "vendor/volvelle/crypto/RNG.cpp",
-        "vendor/volvelle/crypto/Ed25519.cpp",
-        "vendor/volvelle/crypto/SHA512.cpp",
-        "vendor/volvelle/crypto/BigNumberUtil.cpp",
-        "vendor/volvelle/crypto/ChaCha.cpp",
-        "vendor/volvelle/crypto/ChaChaPoly.cpp",
-        "vendor/volvelle/crypto/Poly1305.cpp",
-        "vendor/volvelle/crypto/Cipher.cpp",
-        "vendor/volvelle/crypto/Curve25519.cpp",
+        
     ],
     "volvelle-spool": [
         "src/volvelle_spool.c",
@@ -199,15 +177,23 @@ def stage(package: str, staging: Path) -> dict:
     if(package == "volvelle"):
         # The Factotum SolarOS adaptation, applied over the vendored
         # sources (recorded in the vendoring note; never edited in place).
-        subprocess.run(["git", "apply", "--no-index", "--whitespace=error",
-                        str(FACTOTUM_PATCH)], cwd=staging / "vendor" / "volvelle",
-            env={**os.environ, "GIT_CEILING_DIRECTORIES": str(staging)},
-            check=True)
+        applied = subprocess.run(["patch", "-p1"],
+            cwd=staging / "vendor" / "volvelle" / "host",
+            input=FACTOTUM_PATCH.read_text(),
+            capture_output=True, text=True)
+        if applied.returncode != 0:
+            sys.stderr.write(applied.stdout + applied.stderr)
+            raise SystemExit("the Factotum adaptation failed to apply")
+        crypto_src = HERE / "vendor" / "volvelle" / "crypto"
         crypto = staging / "vendor" / "volvelle" / "crypto"
         crypto.mkdir(parents=True, exist_ok=True)
         for source in CRYPTO_SOURCES:
-            shutil.copy2(HERE / "vendor" / "volvelle" / "crypto" / source,
-                         crypto / source)
+            shutil.copy2(crypto_src / source, crypto / source)
+        for header in crypto_src.glob("*.h"):
+            shutil.copy2(header, crypto / header.name)
+        for header in crypto_src.glob("utility/*.h"):
+            (crypto / "utility").mkdir(exist_ok=True)
+            shutil.copy2(header, crypto / "utility" / header.name)
     if(package == "volvelle-spool"):
         engine_include = staging / "engine"
         engine_include.mkdir(parents=True, exist_ok=True)
@@ -224,6 +210,13 @@ def stage(package: str, staging: Path) -> dict:
         "sources": [relative.split("@", 1)[0] for relative in SOURCES[package]],
         "include_dirs": INCLUDE_DIRS[package],
     }
+    for key in ("sources", "include_dirs"):
+        seen, deduped = set(), []
+        for name in build_table[key]:
+            if name not in seen:
+                seen.add(name)
+                deduped.append(name)
+        build_table[key] = deduped
     defines = dict(DEFINES.get(package, {}))
     for relative, extra in SOURCE_DEFINES.items():
         if not any(r.split("@", 1)[0] == relative for r in SOURCES[package]):
@@ -247,6 +240,13 @@ def build(package: str, firmware: Path, output: Path, cc: Path, jobs: int) -> No
     component = staging / "component"
     component.mkdir()
     build_table = stage(package, component)
+    seen, deduped = set(), []
+    for source in build_table["sources"]:
+        if source not in seen:
+            seen.add(source)
+            deduped.append(source)
+    build_table["sources"] = deduped
+
     build_lines = ["\n[build]", f'entry = "{build_table["entry"]}"',
                    "sources = [" +
                    ", ".join(f'"{s}"' for s in build_table["sources"]) + "]",

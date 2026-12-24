@@ -40,6 +40,20 @@ The CI workflow runs the host tests and the static checks on every push and pull
 
 The device-build job lands with the release planning: it needs the ESP32-S3 toolchain in CI and a matching firmware environment, and it decides how the artifacts reach a signed catalog.
 
+## The app artifact's import-closure blocker
+
+The app artifact does not build through the component builder yet: the
+builder closes the component's imports to the SolarOS host ABI plus the
+mem and str set, and the app layer still calls the C library directly
+(stdio in the seam implementation and the vendored host files, qsort,
+localtime, clock_gettime, getenv). The spool job and the library build
+and verify through the same builder (the spool glue moved onto the
+`volvelle_compat.h` helpers, and the core's stdio went through the
+`uxn_platform_*` seam). The app needs the same treatment: the vendored
+host layer's file, time, and sort calls route through the services
+(fs, time, and hand-rolled bounded sorts) or compile out. Recorded as
+the first item of the next session; the experiments follow it.
+
 ## Known regression, under tracing
 
 The seam port (the core's filesystem layer onto the `uxn_platform_*`
