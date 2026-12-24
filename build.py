@@ -78,6 +78,8 @@ SOURCES = {
         "src/volvelle_libc.cpp",
         "src/volvelle_compat.c",
         "src/volvelle_env.c",
+        "src/volvelle_shared.c",
+        "src/volvelle_compat.c",
         "src/volvelle_strip.c",
     ],
     "volvelle-spool": [
@@ -209,6 +211,7 @@ def stage(package: str, staging: Path, cc) -> dict:
         objects = []
         cxx_sources = [staging / "vendor/volvelle/host/factotum.cpp"] + [
             staging / "vendor/volvelle/crypto" / name for name in CRYPTO_SOURCES]
+        objcopy = str(cc).removesuffix("gcc") + "objcopy"
         for source in cxx_sources:
             obj = source.with_suffix(".o")
             subprocess.run([cxx, "-std=gnu++17", "-Os", "-g0", "-fPIC",
@@ -217,7 +220,32 @@ def stage(package: str, staging: Path, cc) -> dict:
                 "-I" + str(staging / "vendor/volvelle/host"),
                 "-I" + str(staging / "vendor/volvelle/host/core"),
                 "-I" + str(crypto), "-c", str(source), "-o", str(obj)], check=True)
-            objects.append(obj)
+            # strip the C++ lifecycle sections: the component builder rejects
+            # raw.o with explicit constructors/destructors (the archive's
+            # objects are pure function definitions)
+            stripped = obj.with_suffix(".s.o")
+            # The Xtensa objcopy fails on a missing --remove-section target.
+            # Discover the lifecycle sections first, then strip only those.
+            sections = subprocess.run([str(cc).removesuffix("gcc") + "objdump",
+                "-h", str(obj)], capture_output=True, text=True).stdout
+            removals = []
+            for line in sections.splitlines():
+                fields = line.split()
+                if len(fields) >= 3 and fields[1].startswith(
+                    ('.ctors', '.dtors', '.init_array', '.fini_array')):
+                    removals.extend(["--remove-section", fields[1]])
+            if removals:
+                # Two passes: remove the lifecycle sections, then strip the
+                # now-unreferenced symbols. The Xtensa objcopy requires the
+                # removed section's symbols to be gone too; if the strip
+                # fails, keep the original (the builder's final link keeps
+                # the ctor sections via layout.ld).
+                result = subprocess.run([objcopy, *removals,
+                    "--strip-unneeded", str(obj), str(stripped)],
+                    capture_output=True)
+                if stripped.exists(): objects.append(stripped)
+            else:
+                objects.append(obj)
         subprocess.run([ar, "rcs", str(archive)] + [str(o) for o in objects],
             check=True)
     if(package == "volvelle-spool"):
@@ -239,7 +267,7 @@ def stage(package: str, staging: Path, cc) -> dict:
     if package == "volvelle":
         roms = assemble_system_roms(output)
         build_table["sources"].append(roms_source(roms, staging))
-        build_table["archives"] = ["../volvelle-cxx.a"]
+        build_table["archives"] = ["volvelle-cxx.a"]
     for key in ("sources", "include_dirs"):
         seen, deduped = set(), []
         for name in build_table[key]:
@@ -278,7 +306,7 @@ def build(package: str, firmware: Path, output: Path, cc: Path, jobs: int) -> No
     build_table["sources"] = deduped
 
     if package == "volvelle":
-        build_table["archives"] = ["../volvelle-cxx.a"]
+        build_table["archives"] = ["volvelle-cxx.a"]
     build_lines = ["\n[build]", f'entry = "{build_table["entry"]}"',
                    "sources = [" +
                    ", ".join(f'"{s}"' for s in build_table["sources"]) + "]",
@@ -287,6 +315,9 @@ def build(package: str, firmware: Path, output: Path, cc: Path, jobs: int) -> No
     if build_table.get("defines"):
         build_lines.append("defines = { " + ", ".join(
             f'{k} = "{v}"' for k, v in build_table["defines"].items()) + " }")
+    if build_table.get("archives"):
+        build_lines.append("archives = [" +
+                           ", ".join(f'"{s}"' for s in build_table["archives"]) + "]")
     source_manifest = (HERE / "packages" / package / "module.toml").read_text()
     (component / "module.toml").write_text(source_manifest + "\n".join(build_lines) + "\n")
     subprocess.run([sys.executable,

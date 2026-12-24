@@ -42,6 +42,31 @@ The device-build job lands with the release planning: it needs the ESP32-S3 tool
 
 ## The app artifact's import-closure blocker
 
+The app artifact does not build through the component builder yet. Two
+layers block it:
+
+1. **The C library set.** The spool job and the library close their
+   imports through `volvelle_libc.cpp` (the heap over the memory
+   service, stdio over the fs service) and `volvelle_compat.h`
+   (the string and search helpers). The app layer needs the same
+   treatment for the remaining set: the vendored host files (context.c,
+   rom_meta.c, status_vm.c) still call fopen/fgets/qsort/strtok and the
+   like; the shim TU now covers them but the build needs the manifest
+   sources extended and the string set moved into the shim.
+
+2. **The C++ runtime.** The Factotum agent (`factotum.cpp`) uses
+   std::string, std::map, try/catch, and the C++ exception machinery.
+   The component builder rejects the C++ imports at the raw-object
+   stage. The livescript module solves this by compiling with
+   `-fno-exceptions` and defining its own C++ runtime (new/delete, the
+   __cxa_* hooks) over the services. The Factotum layer needs the same
+   treatment: the std::string and std::map usage becomes bounded char
+   buffers and open-addressed maps, the try/catch becomes error
+   returns, and the RNGClass global (the one remaining .ctors source)
+   becomes a lazy local. This is the recorded design decision: the
+   Factotum C++ layer ports to the embedded subset before the app
+   artifact builds.
+
 The app artifact does not build through the component builder yet: the
 builder closes the component's imports to the SolarOS host ABI plus the
 mem and str set, and the app layer still calls the C library directly
