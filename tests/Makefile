@@ -20,20 +20,20 @@ all: $(TESTS)
 hal_test: hal_test.c $(SRC)/volvelle_hal.c $(SRC)/volvelle_hal.h
 	$(CC) $(CPPFLAGS) $(CFLAGS) -I$(SRC) -idirafter "$(FW_INCLUDE)" $< ../src/volvelle_hal.c -o $@
 
-grammar_test: grammar_test.c $(SRC)/volvelle_shared.c $(SRC)/volvelle_solaros.h
-	$(CC) $(CPPFLAGS) $(CFLAGS) -I$(SRC) -idirafter "$(FW_INCLUDE)" $< ../src/volvelle_shared.c -o $@
+grammar_test: grammar_test.c $(SRC)/volvelle_shared.c $(SRC)/volvelle_compat.c $(SRC)/volvelle_solaros.h
+	$(CC) $(CPPFLAGS) $(CFLAGS) -I$(SRC) -idirafter "$(FW_INCLUDE)" $< ../src/volvelle_shared.c ../src/volvelle_compat.c -o $@
 
-plumb_test: plumb_test.c $(SRC)/volvelle_plumb.c $(SRC)/volvelle_plumb.h $(SRC)/volvelle_shared.c
-	$(CC) $(CPPFLAGS) $(CFLAGS) -I$(SRC) -idirafter "$(FW_INCLUDE)" $< ../src/volvelle_plumb.c ../src/volvelle_shared.c -o $@
+plumb_test: plumb_test.c $(SRC)/volvelle_plumb.c $(SRC)/volvelle_plumb.h $(SRC)/volvelle_shared.c $(SRC)/volvelle_compat.c
+	$(CC) $(CPPFLAGS) $(CFLAGS) -I$(SRC) -idirafter "$(FW_INCLUDE)" $< ../src/volvelle_plumb.c ../src/volvelle_shared.c ../src/volvelle_compat.c -o $@
 
-fs_test: fs_test.c $(SRC)/volvelle_fs.c $(SRC)/volvelle_fs.h $(SRC)/volvelle_shared.c
-	$(CC) $(CPPFLAGS) $(CFLAGS) -I$(SRC) -idirafter "$(FW_INCLUDE)" $< ../src/volvelle_fs.c ../src/volvelle_shared.c -o $@
+fs_test: fs_test.c $(SRC)/volvelle_fs.c $(SRC)/volvelle_fs.h $(SRC)/volvelle_shared.c $(SRC)/volvelle_compat.c
+	$(CC) $(CPPFLAGS) $(CFLAGS) -I$(SRC) -idirafter "$(FW_INCLUDE)" $< ../src/volvelle_fs.c ../src/volvelle_shared.c ../src/volvelle_compat.c -o $@
 
 env_test: env_test.c $(SRC)/volvelle_env.c $(SRC)/volvelle_env.h
 	$(CC) $(CPPFLAGS) $(CFLAGS) -I$(SRC) -idirafter "$(FW_INCLUDE)" $< ../src/volvelle_env.c -o $@
 
-spool_router_test: spool_router_test.c $(SRC)/volvelle_spool.c $(SRC)/volvelle_fs.c $(SRC)/volvelle_shared.c stub_job_host.c
-	$(CC) $(CPPFLAGS) $(CFLAGS) -I$(SRC) -I../../solaros-reticulum/include -idirafter "$(FW_INCLUDE)" $< ../src/volvelle_fs.c ../src/volvelle_shared.c ../src/volvelle_spool.c stub_job_host.c -o $@
+spool_router_test: spool_router_test.c $(SRC)/volvelle_spool.c $(SRC)/volvelle_fs.c $(SRC)/volvelle_shared.c $(SRC)/volvelle_compat.c stub_job_host.c
+	$(CC) $(CPPFLAGS) $(CFLAGS) -I$(SRC) -I../../solaros-reticulum/include -idirafter "$(FW_INCLUDE)" $< ../src/volvelle_fs.c ../src/volvelle_shared.c ../src/volvelle_spool.c ../src/volvelle_compat.c stub_job_host.c -o $@
 
 $(O)/vendor/factotum.cpp: ../vendor/volvelle/host/factotum.cpp ../vendor/volvelle/host/factotum.h $(PATCH)
 	@mkdir -p $(O)/vendor
@@ -46,6 +46,7 @@ app_test: app_test.c $(O)/vendor/factotum.cpp $(SRC)/volvelle_app.c $(SRC)/volve
 	$(CC) -std=c11 -O2 -I$(SRC) -I$(CORE) -idirafter "$(FW_INCLUDE)" -w -c $(SRC)/volvelle_hal.c -o $@.hal.o
 	$(CC) -std=c11 -O2 -I$(SRC) -I$(CORE) -idirafter "$(FW_INCLUDE)" -w -c $(SRC)/volvelle_plumb.c -o $@.plumb.o
 	$(CC) -std=c11 -O2 -I$(SRC) -I$(CORE) -idirafter "$(FW_INCLUDE)" -w -c $(SRC)/volvelle_shared.c -o $@.shared.o
+	$(CC) -std=c11 -O2 -I$(SRC) -I$(CORE) -idirafter "$(FW_INCLUDE)" -w -c $(SRC)/volvelle_compat.c -o $@.compat.o
 	$(CC) -std=c11 -O2 -I$(SRC) -I$(HOSTDIR) -I$(CORE) -idirafter "$(FW_INCLUDE)" -w -c $(SRC)/volvelle_screen.c -o $@.screen.o
 	$(CC) -std=c11 -O2 -I$(SRC) -I$(HOSTDIR) -I$(CORE) -idirafter "$(FW_INCLUDE)" -w -c $(SRC)/volvelle_env.c -o $@.env.o
 	$(CC) -std=c11 -O2 -I$(SRC) -I$(CORE) -idirafter "$(FW_INCLUDE)" -w -DVOLVELLE_NO_AUDIO -c $(CORE)/uxn2_core.c -o $@.core.o
@@ -77,7 +78,7 @@ app_test: app_test.c $(O)/vendor/factotum.cpp $(SRC)/volvelle_app.c $(SRC)/volve
 	$(CXX) -std=c++17 -O2 -I$(SRC) -I$(CORE) -idirafter "$(FW_INCLUDE)" -w -c $(CRYPTO)/Poly1305.cpp -o $@.crypto-poly.o
 	$(CXX) -std=c++17 -O2 -I$(SRC) -I$(CORE) -idirafter "$(FW_INCLUDE)" -w -c $(CRYPTO)/Cipher.cpp -o $@.crypto-cipher.o
 	$(CXX) -std=c++17 -O2 -I$(SRC) -I$(CORE) -idirafter "$(FW_INCLUDE)" -w -c $(CRYPTO)/Curve25519.cpp -o $@.crypto-curve.o
-		$(CXX) $@.test.o $@.fs.o $@.hal.o $@.plumb.o $@.shared.o $@.screen.o $@.statusvm.o $@.core.o $@.core-st.o $@.meta.o $@.context.o $@.strip.o $@.env.o $@.factotum.o $(addsuffix .o,$(addprefix $@.,$(CRYPTO_OBJECTS_SUFFIXES))) -o $@ -lm
+		$(CXX) $@.test.o $@.fs.o $@.hal.o $@.plumb.o $@.shared.o $@.compat.o $@.screen.o $@.statusvm.o $@.core.o $@.core-st.o $@.meta.o $@.context.o $@.strip.o $@.env.o $@.factotum.o $(addsuffix .o,$(addprefix $@.,$(CRYPTO_OBJECTS_SUFFIXES))) -o $@ -lm
 
 test: clean all
 	./hal_test

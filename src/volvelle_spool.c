@@ -34,6 +34,7 @@
 #include "solar_os_native_messages_abi.h"
 #include "solar_os_native_contacts_abi.h"
 #include "solar_os_messaging_types_v1.h"
+#include "volvelle_compat.h"
 #include "volvelle_solaros.h"
 
 #define VOLVELLE_SPOOL_JOB_NAME "volvelle-spool"
@@ -221,12 +222,20 @@ spool_seq_next(const char *route_dir)
 	char bytes[16];
 	size_t size = 0;
 	uint32_t seq = 0;
-	if(snprintf(seq_path, sizeof(seq_path), "%s/.seq", route_dir) < 0)
-		return 1;
+	{
+		sp_buf_t seq_buf = { seq_path, sizeof(seq_path), 0 };
+		sp_puts(&seq_buf, route_dir);
+		sp_puts(&seq_buf, "/.seq");
+		if(!seq_path[0]) return 1;
+	}
 	if(files->read(seq_path, bytes, sizeof(bytes) - 1, &size) ==
 		SOLAR_OS_NATIVE_OK && size) {
 		bytes[size < sizeof(bytes) - 1 ? size : sizeof(bytes) - 1] = '\0';
-		seq = (uint32_t)strtoul(bytes, NULL, 10);
+		{
+			const char *digit = bytes;
+			while(*digit >= '0' && *digit <= '9')
+				seq = seq * 10u + (uint32_t)(*digit++ - '0');
+		}
 	}
 	if(seq >= 99999999u) seq = 0;
 	return seq + 1;
@@ -236,13 +245,18 @@ static void
 spool_seq_store(const char *route_dir, uint32_t seq)
 {
 	char seq_path[SOLAR_OS_NATIVE_FS_PATH_MAX + 1];
-	char bytes[16];
-	int written;
-	if(snprintf(seq_path, sizeof(seq_path), "%s/.seq", route_dir) < 0)
-		return;
-	written = snprintf(bytes, sizeof(bytes), "%08u", (unsigned)seq);
-	if(written > 0)
-		(void)files->write(seq_path, bytes, (size_t)written, false);
+	{
+		sp_buf_t seq_buf = { seq_path, sizeof(seq_path), 0 };
+		sp_puts(&seq_buf, route_dir);
+		sp_puts(&seq_buf, "/.seq");
+		if(!seq_path[0]) return;
+	}
+	{
+		char digits[12];
+		sp_buf_t digit_buf = { digits, sizeof(digits), 0 };
+		sp_putu(&digit_buf, seq, 8);
+		(void)files->write(seq_path, digits, digit_buf.at, false);
+	}
 }
 
 /* Publishes one delivery into spool/in/<route>/<seq>.msg: staging plus
@@ -282,15 +296,18 @@ spool_publish_in(const char *route, const char *bytes, size_t size,
 		for(uint32_t i = 0; i < count; ++i) {
 			const size_t len = strlen(entries[i].name);
 			if(entries[i].metadata.type == SOLAR_OS_NATIVE_FS_FILE &&
-				len > 4 && strcmp(entries[i].name + len - 4, ".msg") == 0)
+				len > 4 && sp_strcmp(entries[i].name + len - 4, ".msg") == 0)
 				++pending;
 		}
 		if(count < 8) break;
 	}
 	if(pending >= VOLVELLE_SPOOL_PENDING_MAX) return false;
 	seq = spool_seq_next(route_dir);
-	if(snprintf(final_name, sizeof(final_name), "%08u.msg", (unsigned)seq) < 0)
-		return false;
+	{
+		sp_buf_t name_buf = { final_name, sizeof(final_name), 0 };
+		sp_putu(&name_buf, seq, 8);
+		sp_puts(&name_buf, ".msg");
+	}
 	/* staging: write the .tmp file in the spool's tmp area, then rename */
 	if(files->resolve(volume.workspace, VOLVELLE_SPOOL_SUBDIR "/tmp",
 		staged, sizeof(staged)) != SOLAR_OS_NATIVE_OK)
@@ -298,9 +315,13 @@ spool_publish_in(const char *route, const char *bytes, size_t size,
 	(void)files->mkdir(staged, true, true);
 	{
 		char staged_file[SOLAR_OS_NATIVE_FS_PATH_MAX + 1];
-		if(snprintf(staged_file, sizeof(staged_file), "%s/%08u.msg.tmp",
-			staged, (unsigned)seq) < 0)
-			return false;
+		{
+			sp_buf_t staged_buf = { staged_file, sizeof(staged_file), 0 };
+			sp_puts(&staged_buf, staged);
+			sp_puts(&staged_buf, "/");
+			sp_putu(&staged_buf, seq, 8);
+			sp_puts(&staged_buf, ".msg.tmp");
+		}
 		if(files->write(staged_file, bytes, size, false) !=
 			SOLAR_OS_NATIVE_OK)
 			return false;
@@ -312,7 +333,10 @@ spool_publish_in(const char *route, const char *bytes, size_t size,
 	}
 	spool_seq_store(route_dir, seq);
 	if(out && out_capacity)
-		snprintf(out, out_capacity, "%s", final_name);
+		{
+			sp_buf_t out_buf = { out, out_capacity, 0 };
+			sp_puts(&out_buf, final_name);
+		}
 	return true;
 }
 
@@ -361,7 +385,7 @@ project_inbound(void)
 					size_t size = 0;
 					const size_t name_len = strlen(jobs[j].name);
 					if(jobs[j].metadata.type != SOLAR_OS_NATIVE_FS_FILE ||
-						name_len < 5 || strcmp(jobs[j].name + name_len - 4,
+						name_len < 5 || sp_strcmp(jobs[j].name + name_len - 4,
 							".msg") != 0)
 						continue;
 					if(files->join(route_dir, jobs[j].name, job_path,
@@ -421,17 +445,22 @@ drain_messages_outbox(void)
 		return;
 	{
 		char job[VOLVELLE_SPOOL_MESSAGE_MAX + 1];
-		int written = snprintf(job, sizeof(job),
-			"id: outbox-%u\nschema: chat/message\n\n%s\n--end--\n",
-			(unsigned)outbound.id, outbound.body);
-		if(written <= 0 || (size_t)written >= sizeof(job) ||
-			!volvelle_spool_message_complete(job, (size_t)written)) {
+		{
+			sp_buf_t job_buf = { job, sizeof(job), 0 };
+			sp_puts(&job_buf, "id: outbox-");
+			sp_putu(&job_buf, (uint32_t)outbound.id, 0);
+			sp_puts(&job_buf, "\nschema: chat/message\n\n");
+			sp_puts(&job_buf, outbound.body);
+			sp_puts(&job_buf, "\n--end--\n");
+		}
+		if(job[0] == '\0' ||
+			!volvelle_spool_message_complete(job, strlen(job))) {
 			(void)messages_service->outbox_update(outbound.id,
 				SOLAR_OS_DELIVERY_FAILED, "nonconforming");
 			return;
 		}
 		(void)files->write("spool/out/chat/from-outbox.msg", job,
-			(size_t)written, false);
+			strlen(job), false);
 		(void)messages_service->outbox_update(outbound.id,
 			SOLAR_OS_DELIVERY_QUEUED, "spool");
 	}
@@ -448,13 +477,23 @@ uint32_t volvelle_spool_router_test(const solar_os_native_fs_api_v1_t *fs,
 		files = saved_files;
 		return 0;
 	}
-	snprintf(volume.workspace, sizeof(volume.workspace), "%s", workspace);
+	{
+		sp_buf_t ws_buf = { volume.workspace, sizeof(volume.workspace), 0 };
+		sp_puts(&ws_buf, workspace);
+	}
 	{
 		char staged[16];
 		const bool ok = spool_publish_in(route, bytes, size, staged,
 			sizeof(staged));
 		files = saved_files;
-		return ok ? (uint32_t)strtoul(staged, NULL, 10) : 0;
+		if(!ok) return 0;
+		{
+			uint32_t value = 0;
+			const char *digit = staged;
+			while(*digit >= '0' && *digit <= '9')
+				value = value * 10u + (uint32_t)(*digit++ - '0');
+			return value;
+		}
 	}
 }
 
@@ -479,11 +518,19 @@ attention_publish(unsigned pending)
 		files->read(alert_path, bytes, sizeof(bytes) - 1, &size) ==
 		SOLAR_OS_NATIVE_OK && size) {
 		bytes[size < sizeof(bytes) - 1 ? size : sizeof(bytes) - 1] = '\0';
-		if(strstr(bytes, "silent")) return;
+		if(sp_strstr(bytes, "silent")) return;
 	}
 	/* the rate window: one publish per change per 60 s */
 	{
-		const uint64_t now = (uint64_t)(time_api->now_us() / 1000U);
+		uint64_t now = (uint64_t)time_api->now_us();
+		{ /* divide by 1000 without a 64-bit library helper */
+			uint64_t q = 0, rem = 0;
+			for(int shift = 63; shift >= 0; --shift) {
+				rem = (rem << 1) | ((now >> shift) & 1u);
+				if(rem >= 1000u) rem -= 1000u, q |= (uint64_t)1 << shift;
+			}
+			now = q;
+		}
 		if(now - last_publish_ms < 60000u && pending == last_published)
 			return;
 		last_publish_ms = now;
@@ -491,7 +538,10 @@ attention_publish(unsigned pending)
 	}
 	{
 		char title[32];
-		snprintf(title, sizeof(title), "%u", pending);
+		{
+			sp_buf_t title_buf = { title, sizeof(title), 0 };
+			sp_putu(&title_buf, (uint32_t)pending, 0);
+		}
 		const solar_os_inbox_publish_t publish = {
 			.source = "volvelle",
 			.topic = "custody",
@@ -513,7 +563,6 @@ materialize_ctl(void)
 {
 	char ctl_path[SOLAR_OS_NATIVE_FS_PATH_MAX + 1];
 	char status[256];
-	int written;
 	if(!files) return;
 	if(rrcp_running && rrcp->status(status, sizeof(status)) ==
 		SOLAR_OS_NATIVE_OK) {
@@ -528,10 +577,11 @@ materialize_ctl(void)
 	if(files->resolve(volume.workspace, "spool/ctl", ctl_path,
 		sizeof(ctl_path)) != SOLAR_OS_NATIVE_OK)
 		return;
-	written = snprintf(status, sizeof(status),
-		"status=online link=none peers=0\n");
-	if(written > 0)
-		(void)files->write(ctl_path, status, (size_t)written, false);
+	{
+		sp_buf_t status_buf = { status, sizeof(status), 0 };
+		sp_puts(&status_buf, "status=online link=none peers=0\n");
+		(void)files->write(ctl_path, status, status_buf.at, false);
+	}
 }
 
 static bool
@@ -551,8 +601,14 @@ tick(uint32_t now_ms)
 		char status[256];
 		unsigned pending = 0;
 		if(rrcp->status(status, sizeof(status)) == SOLAR_OS_NATIVE_OK) {
-			const char *pending_line = strstr(status, "pending=");
-			if(pending_line) pending = (unsigned)atoi(pending_line + 8);
+			const char *pending_line = sp_strstr(status, "pending=");
+			if(pending_line) {
+				const char *digits = pending_line + 8;
+				uint32_t value = 0;
+				while(*digits >= '0' && *digits <= '9')
+					value = value * 10u + (uint32_t)(*digits++ - '0');
+				pending = (unsigned)value;
+			}
 		}
 		attention_publish(pending);
 	}

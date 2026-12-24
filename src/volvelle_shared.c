@@ -2,8 +2,8 @@
 /* volvelle_shared.c — the pure helpers of volvelle_solaros.h. */
 #include "volvelle_solaros.h"
 
-#include <stdio.h>
 #include <string.h>
+#include "volvelle_compat.h"
 
 bool
 volvelle_slug_valid(const char *slug)
@@ -24,7 +24,11 @@ volvelle_spool_seq_name(uint32_t seq, char *out, size_t capacity)
 {
 	if(!out || capacity < VOLVELLE_SPOOL_SEQ_DIGITS + 5 || seq > 99999999u)
 		return false;
-	if(snprintf(out, capacity, "%08u.msg", (unsigned)seq) < 0) return false;
+	{
+		sp_buf_t buf = { out, capacity, 0 };
+		sp_putu(&buf, seq, 8);
+		sp_puts(&buf, ".msg");
+	}
 	return true;
 }
 
@@ -36,7 +40,7 @@ volvelle_spool_message_complete(const char *bytes, size_t length)
 	if(!bytes || length > VOLVELLE_SPOOL_MESSAGE_MAX || !length) return false;
 	while(offset < length) {
 		const char *line = bytes + offset;
-		const char *end = memchr(line, '\n', length - offset);
+		const char *end = sp_memchr(line, '\n', length - offset);
 		size_t size = end ? (size_t)(end - line) : length - offset;
 		if(!end) return false; /* every line, including --end--, ends in LF */
 		offset += size + 1;
@@ -47,7 +51,7 @@ volvelle_spool_message_complete(const char *bytes, size_t length)
 				continue;
 			}
 			{
-				const char *colon = memchr(line, ':', size);
+				const char *colon = sp_memchr(line, ':', size);
 				if(!colon || colon == line) return false;
 				++headers;
 				if(headers > VOLVELLE_SPOOL_HEADER_MAX) return false;
@@ -67,13 +71,13 @@ volvelle_path_contains(const char *root, const char *candidate)
 	if(!root || !candidate) return false;
 	root_length = strlen(root);
 	while(root_length > 1 && root[root_length - 1] == '/') --root_length;
-	if(strncmp(candidate, root, root_length) != 0) return false;
+	if(sp_strncmp(candidate, root, root_length) != 0) return false;
 	if(candidate[root_length] != '\0' && candidate[root_length] != '/') return false;
 	/* Reject any ".." segment: the callers hand the resolver output back
 	 * in, so a literal ".." means an unnormalized escape attempt. */
 	{
 		const char *it = candidate;
-		while((it = strstr(it, "..")) != NULL) {
+		while((it = sp_strstr(it, "..")) != NULL) {
 			const bool left_ok = it == candidate || it[-1] == '/';
 			const char right = it[2];
 			if(left_ok && (right == '\0' || right == '/')) return false;

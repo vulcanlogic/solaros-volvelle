@@ -102,6 +102,9 @@ SOURCES = {
     ],
     "volvelle-spool": [
         "src/volvelle_spool.c",
+        "src/volvelle_fs.c",
+        "src/volvelle_shared.c",
+        "src/volvelle_compat.c",
     ],
     "messaging-volvelle": [
         "src/volvelle_messaging.c",
@@ -180,7 +183,8 @@ def roms_source(roms: list[tuple[str, bytes]], staging: Path) -> str:
     return "src/volvelle_roms.c"
 
 
-def stage(package: str, staging: Path) -> None:
+def stage(package: str, staging: Path) -> dict:
+    manifest = tomllib.loads((HERE / "packages" / package / "module.toml").read_text())
     shutil.copy2(HERE / "packages" / package / "module.toml",
                  staging / "module.toml")
     for relative in SOURCES[package]:
@@ -189,6 +193,8 @@ def stage(package: str, staging: Path) -> None:
         target = staging / relative
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(source, target)
+    # the headers the sources include: stage the whole src tree beside them
+    stage_tree(HERE / "src", staging / "src")
     stage_tree(HERE / "vendor" / "volvelle" / "host", staging / "vendor" / "volvelle" / "host")
     if(package == "volvelle"):
         # The Factotum SolarOS adaptation, applied over the vendored
@@ -213,120 +219,64 @@ def stage(package: str, staging: Path) -> None:
                 raise SystemExit(
                     f"missing {source}: the solaros-reticulum sibling checkout "
                     "is required to build volvelle-spool")
+    build_table = {
+        "entry": "main" if package == "volvelle" else "app_main",
+        "sources": [relative.split("@", 1)[0] for relative in SOURCES[package]],
+        "include_dirs": INCLUDE_DIRS[package],
+    }
+    defines = dict(DEFINES.get(package, {}))
+    for relative, extra in SOURCE_DEFINES.items():
+        if not any(r.split("@", 1)[0] == relative for r in SOURCES[package]):
+            continue
+        for define in extra:
+            key, _, value = define.partition("=")
+            defines.setdefault(key, value)
+    if defines:
+        build_table["defines"] = defines
+    return build_table
 
 
 def build(package: str, firmware: Path, output: Path, cc: Path, jobs: int) -> None:
-    sys.path.insert(0, str(firmware / "scripts"))
-    from build_native_component import HOST_IMPORTS, support_module
-
-    verify = support_module(f"{package}_elf_verify", firmware / "modules/espdl/verify.py")
+    """Stages the component tree and invokes the firmware's own native
+    component builder in external mode: the builder owns the entry
+    symbol, the import closure, and the ELF verification."""
     manifest = tomllib.loads((HERE / "packages" / package / "module.toml").read_text())
-    sdk = firmware / "include"
-    prefix = str(cc).removesuffix("gcc")
-    common = [
-        "-Os", "-g0", "-std=gnu11", "-fPIC", "-fvisibility=hidden",
-        "-ffunction-sections", "-fdata-sections", "-fno-common",
-        "-fno-unwind-tables", "-fno-asynchronous-unwind-tables",
-        "-Wall", "-Wextra", "-Werror",
-    ]
     output.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix=f".{package}-", dir=output) as staging_name:
-        staging = Path(staging_name)
-        stage(package, staging)
-        sources = list(SOURCES[package])
-        if package == "volvelle":
-            # The system chrome ROMs assemble on the host and embed into
-            # the ELF; the sys/roms tree serves them to the guests.
-            roms = assemble_system_roms(output)
-            sources.insert(0, roms_source(roms, staging))
-        includes = ["-I" + str(staging / relative) for relative in INCLUDE_DIRS[package]]
-        includes.append("-I" + str(sdk))
-        includes.extend(f"-D{define}" for define in DEFINES.get(package, []))
-        cxx = Path(str(cc).removesuffix("gcc") + "g++")
-        compiles = []
-        for index, relative in enumerate(sources):
-            source_defines = []
-            if "@" in relative:
-                relative, variant = relative.split("@", 1)
-                source_defines.extend(f"-D{define}"
-                    for define in SOURCE_DEFINES.get(f"{relative}@{variant}", []))
-            else:
-                source_defines.extend(f"-D{define}"
-                    for define in SOURCE_DEFINES.get(relative, []))
-            obj = staging / f"{index}-{Path(relative).stem}.o"
-            # The vendored trees carry their own warning policy; only the
-            # glue compiles with -Wall -Wextra -Werror.
-            strict = relative.startswith("src/")
-            compiler = cxx if relative.endswith(".cpp") else cc
-            language = ["-std=gnu++17", "-fno-exceptions", "-fno-rtti",
-                        "-fno-threadsafe-statics"] if relative.endswith(".cpp") else []
-            flags = common if strict else common[:2] + ["-w"]
-            compiles.append(([str(compiler), *language, *flags, *includes,
-                              *source_defines, "-c",
-                              str(staging / relative), "-o", str(obj)], obj))
-        pending = list(compiles)
-        running = []
-        while pending or running:
-            while pending and len(running) < jobs:
-                command, obj = pending.pop(0)
-                running.append((subprocess.Popen(command), command))
-            process, command = running.pop(0)
-            if process.wait() != 0:
-                raise SystemExit("compile failed: " + " ".join(command[:2]))
-        objects = [obj for _, obj in compiles]
-
-        bundle = staging / f"{package}.o"
-        local = staging / f"{package}-local.o"
-        run(cc, "-nostdlib", "-r", "-Wl,-u,main", *objects,
-            "-Wl,--start-group", "-lm", "-lc", "-lgcc", "-Wl,--end-group",
-            *(["-lstdc++", "-lgcc_s"] if package == "volvelle" else []),
-            "-o", bundle)
-        symbol = "main"
-        run(prefix + "objcopy", f"--keep-global-symbol={symbol}",
-            "--remove-section=.eh_frame*",
-            "--set-section-flags", ".rodata*=alloc,load,data,contents", bundle, local)
-        artifact = staging / manifest["artifact"]
-        run(cc, "-nostdlib", "-nostartfiles", "-shared",
-            "-Wl,-Bsymbolic,--gc-sections,-e,main",
-            "-Wl,--export-dynamic-symbol=main",
-            "-Wl,-T," + str(firmware / "modules/espdl/layout.ld"),
-            local, "-o", artifact)
-        run(prefix + "strip", "--strip-unneeded", artifact)
-        verify.remove_noop_relocations(artifact)
-        imports = verify.verify(artifact, HOST_IMPORTS)
-        host_abi = ("solar_os_native_job_host_v1" if package == "volvelle-spool"
-                    else "solar_os_native_library_host_v1" if package == "messaging-volvelle"
-                    else "solar_os_native_host_v1")
-        if host_abi not in imports:
-            raise SystemExit(f"{package} did not import {host_abi}")
-
-        check = staging / "elf-check"
-        run("cc", "-std=c11", "-O2", "-include", "stdbool.h",
-            "-I" + str(firmware / "tests/host"), "-I" + str(sdk),
-            "-I" + str(firmware / "src/services"),
-            firmware / "scripts/native_component_check.c",
-            firmware / "src/services/solar_os_native_elf.c", "-o", check)
-        run(check, artifact, manifest["id"], str(manifest["lifecycle_abi"]))
-        artifact.replace(output / artifact.name)
+    staging_name = tempfile.mkdtemp(prefix=f"volvelle-{package}-", dir=output.parent)
+    staging = Path(staging_name)
+    component = staging / "component"
+    component.mkdir()
+    build_table = stage(package, component)
+    build_lines = ["\n[build]", f'entry = "{build_table["entry"]}"',
+                   "sources = [" +
+                   ", ".join(f'"{s}"' for s in build_table["sources"]) + "]",
+                   "include_dirs = [" +
+                   ", ".join(f'"{s}"' for s in build_table["include_dirs"]) + "]"]
+    if build_table.get("defines"):
+        build_lines.append("defines = { " + ", ".join(
+            f'{k} = "{v}"' for k, v in build_table["defines"].items()) + " }")
+    source_manifest = (HERE / "packages" / package / "module.toml").read_text()
+    (component / "module.toml").write_text(source_manifest + "\n".join(build_lines) + "\n")
+    subprocess.run([sys.executable,
+                    str(firmware / "scripts" / "build_native_component.py"),
+                    "--manifest", str(component / "module.toml"),
+                    "--target", manifest.get("target", "esp32s3"),
+                    "--mode", "external", "--cc", str(cc),
+                    "--output", str(output)], check=True)
     size = (output / manifest["artifact"]).stat().st_size
-    print("%s: %d bytes, imports %s" % (output / manifest["artifact"], size,
-                                        ", ".join(sorted(imports))))
-
-
-def run(*args):
-    subprocess.run([str(a) for a in args], check=True)
+    print("%s: %d bytes" % (output / manifest["artifact"], size))
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--package", required=True, choices=sorted(SOURCES))
-    parser.add_argument("--firmware", type=Path, required=True,
+    parser.add_argument("--firmware", type=Path,
+                        default=HERE.parent / "solar_os",
                         help="a SolarOS checkout (nilseuropa/solar_os)")
     parser.add_argument("--cc",
-                        default=shutil.which("xtensa-esp32s3-elf-gcc") or "xtensa-esp32s3-elf-gcc")
+                        default=str(Path.home() / ".platformio/packages/toolchain-xtensa-esp-elf/bin/xtensa-esp32s3-elf-gcc"))
     parser.add_argument("--output", type=Path, default=None)
-    parser.add_argument("--jobs", type=int, default=8)
     args = parser.parse_args()
     output = args.output or HERE / "build" / args.package
-    build(args.package, args.firmware.resolve(), output.resolve(), Path(args.cc), args.jobs)
+    build(args.package, args.firmware.resolve(), output.resolve(), Path(args.cc), 8)

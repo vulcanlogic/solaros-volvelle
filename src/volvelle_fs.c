@@ -2,8 +2,8 @@
 /* volvelle_fs.c — the File-device substrate over the fs service. */
 #include "volvelle_fs.h"
 
-#include <stdio.h>
 #include <string.h>
+#include "volvelle_compat.h"
 #include "volvelle_solaros.h"
 
 bool
@@ -16,7 +16,10 @@ volvelle_fs_bind(volvelle_fs_t *volume, const solar_os_native_fs_api_v1_t *fs,
 	if(fs->default_path(VOLVELLE_DATA_ROOT_RELATIVE, volume->data_root,
 		sizeof(volume->data_root)) != SOLAR_OS_NATIVE_OK)
 		return false;
-	snprintf(volume->host_store, sizeof(volume->host_store), "%s", VOLVELLE_HOST_STORE);
+	{
+		sp_buf_t buf = { volume->host_store, sizeof(volume->host_store), 0 };
+		sp_puts(&buf, VOLVELLE_HOST_STORE);
+	}
 	if(slug) {
 		/* Scratch buffer: the resolve output must never alias its cwd
 		 * argument (the fortified libc rejects the overlap). */
@@ -29,8 +32,10 @@ volvelle_fs_bind(volvelle_fs_t *volume, const solar_os_native_fs_api_v1_t *fs,
 			sizeof(volume->workspace)) != SOLAR_OS_NATIVE_OK)
 			return false;
 	} else {
-		snprintf(volume->workspace, sizeof(volume->workspace), "%s",
-			volume->data_root);
+		{
+			sp_buf_t buf = { volume->workspace, sizeof(volume->workspace), 0 };
+			sp_puts(&buf, volume->data_root);
+		}
 	}
 	/* The per-ROM working root exists from install; create it on demand
 	 * for the launch conveniences (mkdir -p semantics). */
@@ -68,7 +73,7 @@ volvelle_ctl_get(volvelle_ctl_set_t *set, const char *path, volvelle_ctl_kind_t 
 {
 	if(!set || !path || kind == VOLVELLE_CTL_NONE) return NULL;
 	for(size_t i = 0; i < set->count; ++i)
-		if(strcmp(set->entries[i].path, path) == 0) return &set->entries[i];
+		if(sp_strcmp(set->entries[i].path, path) == 0) return &set->entries[i];
 	if(set->count >= sizeof(set->entries) / sizeof(set->entries[0])) return NULL;
 	{
 		volvelle_ctl_t *entry = &set->entries[set->count++];
