@@ -35,11 +35,10 @@ const struct UxnSynthetic *factotum_vtable(void);
  * All files persist at 0600 under the data root. Returns 0, -1 on
  * failure (unreadable root, bad material on disk). */
 
-/* The signing seed: 32 bytes at state/keyring/owner.seed — the stamp
- * authority's signing half. The RNS transport identity is NOT here: it
- * lives in the SolarOS Credentials record of the shared engine
- * (docs/platform_solaros.md, Identity). */
-int factotum_keyring_owner_seed(const char *dataRoot, uint8_t out[32]);
+/* The RNS transport identity: 64 bytes (X25519 ‖ Ed25519 private key)
+ * at state/keyring/identity.key — the same file the transport loads, minted
+ * here if absent so there is exactly one writer. */
+int factotum_keyring_identity(const char *dataRoot, uint8_t out[64]);
 
 /* The RRCP namespace privacy salt: 32 random bytes at
  * state/keyring/ns.salt (SPEC.md §3.1 — provisioned out-of-band to peers
@@ -57,6 +56,10 @@ int factotum_aead_seal(const char *dataRoot, const char *store,
 int factotum_aead_open(const char *dataRoot, const char *store,
     const uint8_t *ad, size_t adn, const uint8_t *in, size_t n,
     uint8_t **out, size_t *outn);
+
+/* The owner Ed25519 seed (32 bytes): the signing half of the identity —
+ * mints Dacar/RRCP grants in the self-anchored provisioning model. */
+int factotum_keyring_owner_seed(const char *dataRoot, uint8_t out[32]);
 
 #ifdef __cplusplus
 }

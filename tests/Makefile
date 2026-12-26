@@ -36,12 +36,12 @@ env_test: env_test.c $(SRC)/volvelle_env.c $(SRC)/volvelle_env.h
 spool_router_test: spool_router_test.c $(SRC)/volvelle_spool.c $(SRC)/volvelle_fs.c $(SRC)/volvelle_shared.c $(SRC)/volvelle_compat.c stub_job_host.c
 	$(CC) $(CPPFLAGS) $(CFLAGS) -I$(SRC) -I$(SOLAROS_RETICULUM_DIR)/include -idirafter "$(FW_INCLUDE)" $< ../src/volvelle_fs.c ../src/volvelle_shared.c ../src/volvelle_spool.c ../src/volvelle_compat.c stub_job_host.c -o $@
 
-$(O)/vendor/factotum.cpp: ../vendor/volvelle/host/factotum.cpp ../vendor/volvelle/host/factotum.h $(PATCH)
-	@mkdir -p $(O)/vendor
-	cp ../vendor/volvelle/host/factotum.cpp ../vendor/volvelle/host/factotum.h $(O)/vendor/
-	cd $(O)/vendor && patch -p1 < ../../patches/factotum-solaros.patch
+$(O)/vendor/volvelle/host/factotum.cpp: ../vendor/volvelle/host/factotum.cpp ../vendor/volvelle/host/factotum.h $(PATCH)
+	@mkdir -p $(O)/vendor/volvelle/host
+	cp ../vendor/volvelle/host/factotum.cpp ../vendor/volvelle/host/factotum.h $(O)/vendor/volvelle/host/
+	cd $(O)/vendor && patch -p2 < ../../patches/factotum-solaros.patch
 
-app_test: app_test.c $(O)/vendor/factotum.cpp $(SRC)/volvelle_app.c $(SRC)/volvelle_fs.c $(SRC)/volvelle_hal.c $(SRC)/volvelle_plumb.c $(SRC)/volvelle_shared.c $(SRC)/volvelle_screen.c $(SRC)/volvelle_env.c $(HOSTDIR)/status_vm.c $(HOSTDIR)/rom_meta.c $(HOSTDIR)/context.c $(CORE)/uxn2_core.c
+app_test: app_test.c $(O)/vendor/volvelle/host/factotum.cpp $(SRC)/volvelle_app.c $(SRC)/volvelle_fs.c $(SRC)/volvelle_hal.c $(SRC)/volvelle_plumb.c $(SRC)/volvelle_shared.c $(SRC)/volvelle_screen.c $(SRC)/volvelle_env.c $(HOSTDIR)/status_vm.c $(HOSTDIR)/rom_meta.c $(HOSTDIR)/context.c $(CORE)/uxn2_core.c
 	$(CC) $(CPPFLAGS) -I$(SRC) -I$(CORE) -idirafter "$(FW_INCLUDE)" -I$(HOSTDIR) -std=c11 -O2 -Wall -Wextra -Werror -D_DEFAULT_SOURCE -c $< -o $@.test.o
 	$(CC) -std=c11 -O2 -I$(SRC) -I$(CORE) -idirafter "$(FW_INCLUDE)" -w -c $(SRC)/volvelle_fs.c -o $@.fs.o
 	$(CC) -std=c11 -O2 -I$(SRC) -I$(CORE) -idirafter "$(FW_INCLUDE)" -w -c $(SRC)/volvelle_hal.c -o $@.hal.o
@@ -56,7 +56,7 @@ app_test: app_test.c $(O)/vendor/factotum.cpp $(SRC)/volvelle_app.c $(SRC)/volve
 	$(CC) -std=c11 -O2 -I$(SRC) -I$(HOSTDIR) -I$(CORE) -idirafter "$(FW_INCLUDE)" -D_DEFAULT_SOURCE -w -c $(HOSTDIR)/rom_meta.c -o $@.meta.o
 	$(CC) -std=c11 -O2 -I$(SRC) -I$(HOSTDIR) -I$(CORE) -idirafter "$(FW_INCLUDE)" -D_DEFAULT_SOURCE -w -c $(HOSTDIR)/context.c -o $@.context.o
 	$(CC) -std=c11 -O2 -I$(SRC) -I$(CORE) -idirafter "$(FW_INCLUDE)" -DVOLVELLE_INSTANCE_PREFIX=st_ -DVOLVELLE_NO_AUDIO -Dscreen_wmar2=st_screen_wmar2 -Dscreen_hmar2=st_screen_hmar2 -Ddatetime_seconds=st_datetime_seconds -w -c $(SRC)/volvelle_strip.c -o $@.strip.o
-	$(CXX) -std=c++17 -O2 -I$(SRC) -I$(O)/vendor -I$(HOSTDIR) -I$(CORE) -I$(CRYPTO) -idirafter "$(FW_INCLUDE)" -w -c $(O)/vendor/factotum.cpp -o $@.factotum.o
+	$(CXX) -std=c++17 -O2 -I$(SRC) -I$(O)/vendor/volvelle/host -I$(HOSTDIR) -I$(CORE) -I$(CRYPTO) -idirafter "$(FW_INCLUDE)" -w -c $(O)/vendor/volvelle/host/factotum.cpp -o $@.factotum.o
 	$(CXX) -std=c++17 -O2 -I$(SRC) -I$(CORE) -idirafter "$(FW_INCLUDE)" -w -c $(CRYPTO)/Crypto.cpp -o $@.crypto-base.o
 	$(CXX) -std=c++17 -O2 -I$(SRC) -I$(CORE) -idirafter "$(FW_INCLUDE)" -w -c $(CRYPTO)/Hash.cpp -o $@.crypto-hash.o
 	$(CXX) -std=c++17 -O2 -I$(SRC) -I$(CORE) -idirafter "$(FW_INCLUDE)" -w -c $(CRYPTO)/GCM.cpp -o $@.crypto-gcm.o

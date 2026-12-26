@@ -12,6 +12,165 @@
 #include "GCM.h"
 #include "AES.h"
 
+/* The embedded C++ subset (SOLAR_OS_COMPONENT): the Factotum agent's
+ * std::string and std::map become bounded buffers with the same method
+ * surface; the exception machinery becomes error returns. The desktop
+ * build keeps the real types. */
+#ifdef SOLAR_OS_COMPONENT
+
+#include <string.h>
+
+namespace volvelle_embedded {
+
+/* The bounded string: fixed capacity, no allocation. The Factotum
+ * layer's strings stay under 256 bytes (the factotum/ctl grammar's
+ * attribute bound). */
+class string {
+public:
+	static const unsigned CAP = 256;
+	string() { n_ = 0; d_[0] = 0; }
+	string(const char *s) { assign(s ? s : "", s ? strlen(s) : 0); }
+	string(const char *s, size_t n) { assign(s, n); }
+	string(const string &o) { assign(o.d_, o.n_); }
+	string &operator=(const string &o) { assign(o.d_, o.n_); return *this; }
+	string(const string &o, size_t pos, size_t len) { assign(o.d_ + pos, o.n_ - pos < len ? o.n_ - pos : len); }
+	const char *c_str() const { return d_; }
+	const char *data() const { return d_; }
+	size_t size() const { return n_; }
+	size_t length() const { return n_; }
+	bool empty() const { return n_ == 0; }
+	void clear() { n_ = 0; d_[0] = 0; }
+	void reserve(size_t) {}
+	void push_back(char c) { if(n_ + 1 < CAP) d_[n_++] = c, d_[n_] = 0; }
+	void append(const char *s, size_t n) {
+		for(size_t i = 0; i < n; ++i) push_back(s[i]);
+	}
+	string &append(const string &o) { append(o.d_, o.n_); return *this; }
+	string &append(const char *s) { append(s, strlen(s)); return *this; }
+	string &operator+=(const char *s) { return append(s); }
+	string &operator+=(char c) { push_back(c); return *this; }
+	string &assign(const char *s, size_t n) {
+		n_ = n < CAP - 1 ? n : CAP - 1;
+		memcpy(d_, s, n_);
+		d_[n_] = 0;
+		return *this;
+	}
+	string &assign(const char *s) { return assign(s, strlen(s)); }
+	string &erase(size_t pos, size_t len) {
+		if(pos >= n_) { n_ = 0; d_[0] = 0; return *this; }
+		if(len > n_ - pos) len = n_ - pos;
+		memmove(d_ + pos, d_ + pos + len, n_ - pos - len + 1);
+		n_ -= len;
+		return *this;
+	}
+	string &insert(size_t pos, const char *s) {
+		size_t ins_n = strlen(s);
+		if(pos > n_) pos = n_;
+		if(n_ + ins_n >= CAP) ins_n = CAP - 1 - n_;
+		memmove(d_ + pos + ins_n, d_ + pos, n_ - pos + 1);
+		memcpy(d_ + pos, s, ins_n);
+		n_ += ins_n;
+		return *this;
+	}
+	string substr(size_t pos, size_t len) const { return string(d_ + pos, n_ - pos < len ? n_ - pos : len); }
+	int compare(const string &o) const { return strcmp(d_, o.d_); }
+	int compare(const char *s) const { return strcmp(d_, s); }
+	int compare(size_t pos, size_t len, const char *s) const {
+		(void)len; return strncmp(d_ + pos, s, n_);
+	}
+	int compare(size_t pos, size_t, const char *s, size_t slen) const {
+		(void)slen; return strncmp(d_ + pos, s, n_);
+	}
+	bool operator==(const char *s) const { return strcmp(d_, s) == 0; }
+	bool operator==(const string &o) const { return strcmp(d_, o.d_) == 0; }
+	bool operator!=(const char *s) const { return !(*this == s); }
+	char &operator[](size_t i) { return d_[i]; }
+	char operator[](size_t i) const { return d_[i]; }
+	size_t find(char c, size_t pos = 0) const {
+		for(size_t i = pos; i <= n_; ++i) if(d_[i] == c) return i;
+		return (size_t)-1;
+	}
+	size_t find(const char *s, size_t pos = 0) const {
+		const char *r = strstr(d_ + pos, s);
+		return r ? (size_t)(r - d_) : (size_t)-1;
+	}
+private:
+	char d_[CAP];
+	size_t n_;
+};
+
+/* The bounded map: char[32] keys, char[128] values, fixed capacity. The
+ * Factotum layer's attribute maps stay under the factotum/ctl bounds. */
+template <typename K, typename V>
+class map {
+public:
+	static const unsigned CAP = 16;
+	typedef K key_type;
+	typedef V value_type;
+	struct Pair { K first; V second; };
+	map() { n_ = 0; }
+	class iterator {
+	public:
+		iterator(map *m, size_t i) : m_(m), i_(i) {}
+		bool operator!=(const iterator &o) const { return i_ != o.i_; }
+		iterator &operator++() { ++i_; return *this; }
+		Pair &operator->() {
+			pair_.first = m_->keys_[i_];
+			pair_.second = m_->values_[i_];
+			return pair_;
+		}
+		friend class map;
+	private:
+		Pair pair_;
+		map *m_;
+		size_t i_;
+	};
+	iterator begin() { return iterator(this, 0); }
+	iterator end() { return iterator(this, n_); }
+	V &operator[](const K &k) {
+		for(size_t i = 0; i < n_; ++i)
+			if(keys_[i] == k) return values_[i];
+		if(n_ < CAP) {
+			keys_[n_] = k;
+			values_[n_] = V();
+			return values_[n_++];
+		}
+		static V scratch; /* full: the last slot answers */
+		return scratch;
+	}
+	const V &at(const K &k) const {
+		for(size_t i = 0; i < n_; ++i) if(keys_[i] == k) return values_[i];
+		static V empty;
+		return empty;
+	}
+	iterator find(const K &k) {
+		for(size_t i = 0; i < n_; ++i) if(keys_[i] == k) return iterator(this, i);
+		return end();
+	}
+	void erase(iterator it) {
+		if(it.i_ >= n_) return;
+		for(size_t i = it.i_; i + 1 < n_; ++i) {
+			keys_[i] = keys_[i + 1];
+			values_[i] = values_[i + 1];
+		}
+		--n_;
+	}
+	size_t size() const { return n_; }
+	bool empty() const { return n_ == 0; }
+	void clear() { n_ = 0; }
+private:
+	K keys_[CAP];
+	V values_[CAP];
+	size_t n_;
+};
+
+} /* namespace volvelle_embedded */
+
+using volvelle_embedded::string;
+using volvelle_embedded::map;
+
+#endif
+
 
 
 #include <cctype>
@@ -168,8 +327,8 @@ keyringSeed(const std::string &dataRoot, uint8_t out[32])
 	}
 	/* no signing seed on disk yet: mint one and persist it. The RNS
 	   transport identity is NOT here — it lives in the SolarOS
-	   Credentials record of the shared engine (docs/platform_solaros.md,
-	   Identity). This seed is the stamp authority's signing half. */
+	   Credentials record of the shared engine. This seed is the stamp
+	   authority's signing half. */
 	mkdir((dataRoot + "/state").c_str(), 0755);
 	mkdir((dataRoot + "/state/keyring").c_str(), 0700);
 	uint8_t seed[32];
@@ -543,7 +702,6 @@ private:
 	static bool validStart(const std::string &proto, const std::string &role)
 	{
 		if(proto == "ed25519") return role == "sign" || role == "verify";
-		if(proto == "dacar") return role == "attenuate" || role == "verify";
 		if(proto == "aead") return role == "encrypt" || role == "decrypt";
 		/* lxmf-paper: registered in the spec but not yet implemented by
 		   this native host (the LXMF paper packet format is not vendored
