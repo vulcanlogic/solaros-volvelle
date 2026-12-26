@@ -186,7 +186,7 @@ def stage(package: str, staging: Path, cc) -> dict:
         # The Factotum SolarOS adaptation, applied over the vendored
         # sources (recorded in the vendoring note; never edited in place).
         applied = subprocess.run(["patch", "-p1"],
-            cwd=staging / "vendor" / "volvelle" / "host",
+            cwd=staging,
             input=FACTOTUM_PATCH.read_text(),
             capture_output=True, text=True)
         if applied.returncode != 0:

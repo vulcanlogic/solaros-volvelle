@@ -24,7 +24,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: vulcanlogic/solaros-reticulum
-          ref: main
+          ref: rrcp
           path: solaros-reticulum
       - name: Build and run the host tests
         run: make -C tests clean test SOLAROS_RETICULUM_DIR=../solaros-reticulum
