@@ -9,3 +9,4 @@ tests/app_test
 tests/fs_test
 .DS_Store
 vendor/volvelle/uxnasm/uxnasm
+tests/audio_test\ntests/spool_router_test
