@@ -5,6 +5,7 @@ CFLAGS ?= -std=c11 -O2 -Wall -Wextra -Werror -D_DEFAULT_SOURCE
 SOLAROS_FIRMWARE_PROJECT_DIR ?= ../../solar_os
 O := .
 FW_INCLUDE := $(SOLAROS_FIRMWARE_PROJECT_DIR)/include
+SOLAROS_RETICULUM_DIR ?= ../../solaros-reticulum
 SRC := ../src
 HOSTDIR := ../vendor/volvelle/host
 CORE := ../vendor/volvelle/host/core
@@ -33,7 +34,7 @@ env_test: env_test.c $(SRC)/volvelle_env.c $(SRC)/volvelle_env.h
 	$(CC) $(CPPFLAGS) $(CFLAGS) -I$(SRC) -idirafter "$(FW_INCLUDE)" $< ../src/volvelle_env.c -o $@
 
 spool_router_test: spool_router_test.c $(SRC)/volvelle_spool.c $(SRC)/volvelle_fs.c $(SRC)/volvelle_shared.c $(SRC)/volvelle_compat.c stub_job_host.c
-	$(CC) $(CPPFLAGS) $(CFLAGS) -I$(SRC) -I../../solaros-reticulum/include -idirafter "$(FW_INCLUDE)" $< ../src/volvelle_fs.c ../src/volvelle_shared.c ../src/volvelle_spool.c ../src/volvelle_compat.c stub_job_host.c -o $@
+	$(CC) $(CPPFLAGS) $(CFLAGS) -I$(SRC) -I$(SOLAROS_RETICULUM_DIR)/include -idirafter "$(FW_INCLUDE)" $< ../src/volvelle_fs.c ../src/volvelle_shared.c ../src/volvelle_spool.c ../src/volvelle_compat.c stub_job_host.c -o $@
 
 $(O)/vendor/factotum.cpp: ../vendor/volvelle/host/factotum.cpp ../vendor/volvelle/host/factotum.h $(PATCH)
 	@mkdir -p $(O)/vendor

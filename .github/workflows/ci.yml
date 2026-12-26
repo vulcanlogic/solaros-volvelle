@@ -27,7 +27,7 @@ jobs:
           ref: main
           path: solaros-reticulum
       - name: Build and run the host tests
-        run: make -C tests clean test
+        run: make -C tests clean test SOLAROS_RETICULUM_DIR=../../solaros-reticulum
 
   static-checks:
     runs-on: ubuntu-latest
