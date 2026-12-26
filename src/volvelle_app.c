@@ -395,7 +395,8 @@ uxn_platform_rom_open(const char *path)
 int
 uxn_platform_rom_read(Uint8 *dest, unsigned len)
 {
-	return rom_stream ? (unsigned)fread(dest, 1, len, rom_stream) : -1;
+	if(!rom_stream) return -1;
+	return (int)fread(dest, 1, len, rom_stream);
 }
 
 void
